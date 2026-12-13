@@ -1,0 +1,114 @@
+<resources>
+    <string name="app_name">SandVXposed</string>
+    <string name="wait">Please wait…</string>
+    <string name="desktop">Desktop</string>
+    <string name="add_app">Add App/Module</string>
+    <string name="preparing">Opening the app…</string>
+    <string name="delete">Delete</string>
+    <string name="create_shortcut">Create shortcut</string>
+    <string name="new_user">New User</string>
+    <string name="enable">Enable</string>
+    <string name="save">Save</string>
+    <string name="save_success">Save success!</string>
+    <string name="manufacturer">Manufacturer</string>
+    <string name="brand">Brand</string>
+    <string name="device">Device</string>
+    <string name="fake_device_info">Fake Device Info</string>
+    <string name="wifi_status">Wifi Status</string>
+    <string name="config_device_info">Device Info</string>
+    <string name="about">About</string>
+    <string name="clone_apps">Clone Apps</string>
+    <string name="external_storage">External Storage</string>
+    <string name="install_d">Install (%d)</string>
+    <string name="install_too_much_once_time">No more then 9 apps can be chosen at a time!</string>
+
+    <string name="enable_xposed">enable xposed</string>
+    <string name="module_install_success">Xposed moudle %s install success!</string>
+    <string name="no_apps_found">No applications found</string>
+    <string name="install_zero">Install (0)</string>
+    <string name="open_app_failed">Unable to start cloned app</string>
+
+    <!-- Menu Titles -->
+    <string name="menu_xposed_manager">Xposed Manager</string>
+    <string name="menu_accounts">Accounts</string>
+    <string name="menu_virtual_storage">Virtual Storage</string>
+    <string name="menu_notification">Notification</string>
+    <string name="menu_virtual_location">Virtual Location</string>
+    <string name="menu_settings">Settings</string>
+    <string name="no_virtual_users">No virtual users available</string>
+    <string name="select_user_title">Please select an user</string>
+
+    <!-- Virtual Storage -->
+    <string name="vs_title">Virtual Storage</string>
+    <string name="vs_summary_title">Isolated Virtual SD Card</string>
+    <string name="vs_summary_desc">Redirect app external storage reads and writes into an isolated private folder per app and space.</string>
+    <string name="vs_empty">No virtual apps installed yet</string>
+    <string name="vs_path_label">Path: %s</string>
+    <string name="vs_size_label">Used: %s</string>
+    <string name="vs_state_enabled">Isolated storage enabled</string>
+    <string name="vs_state_disabled">Using shared host storage</string>
+    <string name="vs_change_path">Path</string>
+    <string name="vs_clear_data">Clear</string>
+    <string name="vs_edit_path_title">Virtual Storage Path</string>
+    <string name="vs_reset_default">Default</string>
+    <string name="vs_clear_confirm_title">Clear Virtual Storage</string>
+    <string name="vs_clear_confirm_msg">Delete all isolated storage files for %s?</string>
+    <string name="vs_cleared">Virtual storage cleared</string>
+    <string name="vs_path_saved">Storage path updated. Restart the app to apply.</string>
+    <string name="vs_path_invalid">Please enter a valid directory path</string>
+
+    <!-- Notification Settings -->
+    <string name="notif_title">Notification</string>
+    <string name="notif_permission_title">Notification Permission Required</string>
+    <string name="notif_permission_desc">Allow notifications for this host app so cloned apps can post alerts on Android 13 and newer.</string>
+    <string name="notif_permission_allow">Allow</string>
+    <string name="notif_permission_granted">Host notification permission granted</string>
+    <string name="notif_allowed">Notifications allowed</string>
+    <string name="notif_muted">Notifications muted</string>
+    <string name="notif_clear_active">Clear</string>
+    <string name="notif_cleared">Cleared active notifications for %s</string>
+    <string name="notif_empty">No virtual apps installed yet</string>
+    <string name="notif_enable_all">Allow All</string>
+    <string name="notif_mute_all">Mute All</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_gms_title">Google Mobile Services (GMS)</string>
+    <string name="settings_gms_installed">Installed in virtual environment</string>
+    <string name="settings_gms_available">Detected on device and ready to install</string>
+    <string name="settings_gms_unavailable">Google Play Services is not installed on this device</string>
+    <string name="settings_gms_install">Install GMS</string>
+    <string name="settings_gms_reinstall">Reinstall GMS</string>
+    <string name="settings_gms_installing">Installing Google services…</string>
+    <string name="settings_gms_success">Google services updated</string>
+
+    <string name="settings_spaces_title">Virtual Spaces &amp; Users</string>
+    <string name="settings_spaces_desc">Separate cloned app data with independent spaces or transient guest profiles.</string>
+    <string name="settings_add_space">Add Space</string>
+    <string name="settings_space_name_hint">Space name</string>
+    <string name="settings_space_type_standard">Standard Space</string>
+    <string name="settings_space_type_guest">Guest Space</string>
+    <string name="settings_space_created">Space created: %s</string>
+    <string name="settings_space_create_failed">Failed to create space</string>
+    <string name="settings_space_remove">Remove</string>
+    <string name="settings_space_remove_title">Remove Space</string>
+    <string name="settings_space_remove_msg">Delete %s and all app data inside this space?</string>
+    <string name="settings_space_removed">Space removed</string>
+    <string name="settings_badge_owner">Owner</string>
+    <string name="settings_badge_guest">Guest</string>
+    <string name="settings_badge_space">Space</string>
+    <string name="settings_user_meta">User ID %d</string>
+
+    <string name="settings_engine_title">Engine &amp; Controls</string>
+    <string name="settings_xposed_row">Xposed Framework</string>
+    <string name="settings_xposed_enabled">Enabled</string>
+    <string name="settings_xposed_disabled">Disabled</string>
+    <string name="settings_kill_all">Stop All Running Virtual Apps</string>
+    <string name="settings_kill_all_desc">Terminate all active cloned app processes</string>
+    <string name="settings_kill_all_confirm">Terminate all running virtual app processes?</string>
+    <string name="settings_kill_all_done">All virtual apps stopped</string>
+    <string name="settings_info_version">Host Version: %1$s (%2$d)</string>
+    <string name="settings_info_android">Android: %1$s (API %2$d)</string>
+    <string name="settings_info_apps">Installed Virtual Packages: %d</string>
+    <string name="space_tag">Space %d</string>
+</resources>
