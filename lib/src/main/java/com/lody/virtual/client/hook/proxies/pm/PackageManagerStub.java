@@ -4,11 +4,13 @@ import android.content.Context;
 import android.os.Build;
 import android.os.IInterface;
 
+import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.hook.base.BinderInvocationStub;
 import com.lody.virtual.client.hook.base.Inject;
 import com.lody.virtual.client.hook.base.MethodInvocationProxy;
 import com.lody.virtual.client.hook.base.MethodInvocationStub;
 import com.lody.virtual.client.hook.base.ResultStaticMethodProxy;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.compat.BuildCompat;
 import com.lody.virtual.helper.utils.Reflect;
 
@@ -50,6 +52,8 @@ public final class PackageManagerStub extends MethodInvocationProxy<MethodInvoca
     public void inject() throws Throwable {
         final IInterface hookedPM = getInvocationStub().getProxyInterface();
         if (hookedPM == null || ActivityThread.sPackageManager == null) {
+            Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED,
+                    "PackageManagerStub cannot inject (hookedPM or sPackageManager is null)", null);
             return;
         }
         ActivityThread.sPackageManager.set(hookedPM);
@@ -60,13 +64,17 @@ public final class PackageManagerStub extends MethodInvocationProxy<MethodInvoca
                 Context systemContext = Reflect.on(thread).call("getSystemContext").get();
                 Object systemContextPm = systemContext != null ? Reflect.on(systemContext).field("mPackageManager").get() : null;
                 if (systemContextPm != null) {
-                    Reflect.on(systemContext).field("mPackageManager").set("mPM", hookedPM);
+                    Reflect.on(systemContextPm).set("mPM", hookedPM);
                 }
             }
+            Context hostContext = VirtualCore.get().getContext();
+            if (hostContext != null && hostContext.getPackageManager() != null) {
+                Reflect.on(hostContext.getPackageManager()).set("mPM", hookedPM);
+            }
         } catch (Throwable e) {
-            e.printStackTrace();
+            Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED,
+                    "PackageManagerStub failed updating cached mPM", e);
         }
-
 
         BinderInvocationStub pmHookBinder = new BinderInvocationStub(getInvocationStub().getBaseInterface());
         pmHookBinder.copyMethodProxies(getInvocationStub());

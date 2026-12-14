@@ -58,15 +58,20 @@ public class VApp extends MultiDexApplication {
         try {
             SandXposed.init();
         } catch (Throwable e) {
-            e.printStackTrace();
+            com.lody.virtual.helper.Diagnostics.record(
+                    com.lody.virtual.helper.Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED,
+                    "SandXposed.init threw during attachBaseContext", e);
         }
-        mPreferences = base.getSharedPreferences("va", Context.MODE_MULTI_PROCESS);
+        mPreferences = base.getSharedPreferences("va", Context.MODE_PRIVATE);
         VASettings.ENABLE_IO_REDIRECT = true;
         VASettings.ENABLE_INNER_SHORTCUT = false;
         try {
             VirtualCore.get().startup(base);
         } catch (Throwable e) {
             e.printStackTrace();
+            com.lody.virtual.helper.Diagnostics.record(
+                    com.lody.virtual.helper.Diagnostics.VIRTUAL_PROCESS_START_FAILED,
+                    "VirtualCore.startup failed in attachBaseContext", e);
         }
     }
 

@@ -6,7 +6,7 @@ import android.text.TextUtils;
 import android.util.Log;
 
 import com.lody.virtual.client.core.VirtualCore;
-import com.lody.virtual.helper.utils.OSUtils;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.remote.InstalledAppInfo;
 import com.swift.sandhook.HookLog;
 import com.swift.sandhook.PendingHookHandler;
@@ -24,9 +24,44 @@ import static com.swift.sandhook.xposedcompat.utils.DexMakerUtils.MD5;
 
 public class SandXposed {
 
+    private static final String TAG = "SandXposed";
+    public static final int SUPPORTED_MAX_SDK = 29;
+
+    private static volatile boolean sInitialized = false;
+    private static volatile boolean sArtHookSupported = false;
+    private static volatile String sLastFailureReason = null;
+
+    public static boolean isInitialized() {
+        return sInitialized;
+    }
+
+    public static boolean isArtHookingSupported() {
+        return sArtHookSupported;
+    }
+
+    public static String getLastFailureReason() {
+        return sLastFailureReason;
+    }
+
     public static void init() {
+        initForSdk(Build.VERSION.SDK_INT);
+    }
+
+    static void initForSdk(int sdkInt) {
+        sInitialized = false;
+        sArtHookSupported = false;
+        sLastFailureReason = null;
+        if (sdkInt > SUPPORTED_MAX_SDK) {
+            SandHookConfig.SDK_INT = sdkInt;
+            SandHookConfig.compiler = false;
+            sLastFailureReason = "SandHook 4.1.7 ART layout only verified through API "
+                    + SUPPORTED_MAX_SDK + "; current API is " + sdkInt + ". Skipping Xposed ART hooking.";
+            Log.w(TAG, sLastFailureReason);
+            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastFailureReason, null);
+            return;
+        }
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (sdkInt >= Build.VERSION_CODES.P) {
                 ReflectionUtils.passApiCheck();
             }
             boolean debug = false;
@@ -39,10 +74,16 @@ public class SandXposed {
             }
             SandHookConfig.DEBUG = debug;
             HookLog.DEBUG = SandHookConfig.DEBUG;
-            SandHookConfig.SDK_INT = Math.min(Build.VERSION.SDK_INT, 29);
-            SandHookConfig.compiler = SandHookConfig.SDK_INT < Build.VERSION_CODES.O;
+            SandHookConfig.SDK_INT = sdkInt;
+            SandHookConfig.compiler = sdkInt < Build.VERSION_CODES.O;
+            sArtHookSupported = true;
+            sInitialized = true;
         } catch (Throwable e) {
-            Log.w("SandHook", "SandXposed init skipped: " + e.getMessage());
+            sArtHookSupported = false;
+            sInitialized = false;
+            sLastFailureReason = "SandXposed init failed on API " + sdkInt + ": " + e.getMessage();
+            Log.w(TAG, sLastFailureReason, e);
+            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastFailureReason, e);
         }
     }
 
@@ -51,10 +92,19 @@ public class SandXposed {
         if (BlackList.canNotInject(packageName, processName))
             return;
 
+        if (!sArtHookSupported) {
+            if (Build.VERSION.SDK_INT > SUPPORTED_MAX_SDK) {
+                Log.w(TAG, "Skipping Xposed module injection on API " + Build.VERSION.SDK_INT
+                        + " (SandHook max supported API=" + SUPPORTED_MAX_SDK + ")");
+            }
+            return;
+        }
+
         List<InstalledAppInfo> appInfos = null;
         try {
             appInfos = VirtualCore.get().getInstalledApps(InstalledAppInfo.FLAG_XPOSED_MODULE | InstalledAppInfo.FLAG_ENABLED_XPOSED_MODULE);
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Log.w(TAG, "Failed querying Xposed modules: " + e.getMessage());
         }
         if (appInfos == null || appInfos.isEmpty()) {
             return;
@@ -65,7 +115,9 @@ public class SandXposed {
                 Log.e("SandHook", "Pending Hook Mode!");
             }
         } catch (Throwable e) {
-            Log.w("SandHook", "PendingHookHandler unavailable: " + e.getMessage());
+            sLastFailureReason = "PendingHookHandler unavailable: " + e.getMessage();
+            Log.w("SandHook", sLastFailureReason);
+            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastFailureReason, e);
             return;
         }
 
@@ -91,7 +143,9 @@ public class SandXposed {
 
             XposedCompat.callXposedModuleInit();
         } catch (Throwable throwable) {
-            Log.w("SandHook", "injectXposedModule failed: " + throwable.getMessage(), throwable);
+            sLastFailureReason = "injectXposedModule failed: " + throwable.getMessage();
+            Log.w("SandHook", sLastFailureReason, throwable);
+            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastFailureReason, throwable);
         }
     }
 

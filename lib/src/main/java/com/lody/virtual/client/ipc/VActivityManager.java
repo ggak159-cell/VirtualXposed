@@ -17,6 +17,7 @@ import android.os.RemoteException;
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.env.VirtualRuntime;
 import com.lody.virtual.client.hook.secondary.ServiceConnectionDelegate;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.compat.ActivityManagerCompat;
 import com.lody.virtual.helper.ipcbus.IPCSingleton;
 import com.lody.virtual.helper.utils.ComponentUtils;
@@ -83,16 +84,34 @@ public class VActivityManager {
     public Bundle prepareStartActivity(Intent intent, int userId) {
         Bundle res = new Bundle();
         if (userId < 0) {
+            String msg = "Invalid virtual userId: " + userId;
+            Diagnostics.record(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "VActivityManager", msg, (String) null);
+            Diagnostics.writeErrorToBundle(res, Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, msg);
             res.putInt("result", ActivityManagerCompat.START_NOT_CURRENT_USER_ACTIVITY);
             return res;
         }
-        ActivityInfo info = VirtualCore.get().resolveActivityInfo(intent, userId);
+        ActivityInfo info = intent != null ? VirtualCore.get().resolveActivityInfo(intent, userId) : null;
         if (info == null) {
+            String pkg = intent != null ? intent.getPackage() : null;
+            if (pkg == null && intent != null && intent.getComponent() != null) {
+                pkg = intent.getComponent().getPackageName();
+            }
+            String msg = "Unable to resolve launcher ActivityInfo in virtual PM for package=" + pkg + " (userId=" + userId + ")";
+            Diagnostics.record(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "VActivityManager", msg, (String) null);
+            Diagnostics.writeErrorToBundle(res, Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, msg);
             res.putInt("result", ActivityManagerCompat.START_INTENT_NOT_RESOLVED);
             return res;
         }
         try {
-            return getService().prepareStartActivity(intent, info, null, null, null, 0, userId);
+            IActivityManager service = getService();
+            if (service == null) {
+                String msg = "Virtual ActivityManager service binder unavailable.";
+                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "VActivityManager", msg, (String) null);
+                Diagnostics.writeErrorToBundle(res, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
+                res.putInt("result", ActivityManagerCompat.START_ABORTED);
+                return res;
+            }
+            return service.prepareStartActivity(intent, info, null, null, null, 0, userId);
         } catch (RemoteException e) {
             return VirtualRuntime.crash(e);
         }
@@ -101,9 +120,16 @@ public class VActivityManager {
     public ActivityClientRecord onActivityCreate(ComponentName component, ComponentName caller, IBinder token, ActivityInfo info, Intent intent, String affinity, int taskId, int launchMode, int flags) {
         ActivityClientRecord r = new ActivityClientRecord();
         r.info = info;
-        mActivities.put(token, r);
+        if (token != null) {
+            synchronized (mActivities) {
+                mActivities.put(token, r);
+            }
+        }
         try {
-            getService().onActivityCreated(component, caller, token, intent, affinity, taskId, launchMode, flags);
+            IActivityManager service = getService();
+            if (service != null) {
+                service.onActivityCreated(component, caller, token, intent, affinity, taskId, launchMode, flags);
+            }
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -130,7 +156,11 @@ public class VActivityManager {
     }
 
     public boolean onActivityDestroy(IBinder token) {
-        mActivities.remove(token);
+        if (token != null) {
+            synchronized (mActivities) {
+                mActivities.remove(token);
+            }
+        }
         try {
             return getService().onActivityDestroyed(VUserHandle.myUserId(), token);
         } catch (RemoteException e) {
@@ -414,22 +444,21 @@ public class VActivityManager {
 
     public void finishActivity(IBinder token) {
         ActivityClientRecord r = getActivityRecord(token);
-        if (r != null) {
+        if (r != null && r.activity != null) {
             Activity activity = r.activity;
             while (true) {
-                // We shouldn't use Activity.getParent(),
-                // because It may be overwritten.
-                Activity parent = mirror.android.app.Activity.mParent.get(activity);
+                Activity parent = mirror.android.app.Activity.mParent != null
+                        ? mirror.android.app.Activity.mParent.get(activity) : null;
                 if (parent == null) {
                     break;
                 }
                 activity = parent;
             }
-            // We shouldn't use Activity.isFinishing(),
-            // because It may be overwritten.
-            if (!mirror.android.app.Activity.mFinished.get(activity)) {
-                int resultCode = mirror.android.app.Activity.mResultCode.get(activity);
-                Intent resultData = mirror.android.app.Activity.mResultData.get(activity);
+            if (mirror.android.app.Activity.mFinished != null && !mirror.android.app.Activity.mFinished.get(activity)) {
+                int resultCode = mirror.android.app.Activity.mResultCode != null
+                        ? mirror.android.app.Activity.mResultCode.get(activity) : 0;
+                Intent resultData = mirror.android.app.Activity.mResultData != null
+                        ? mirror.android.app.Activity.mResultData.get(activity) : null;
                 ActivityManagerCompat.finishActivity(token, resultCode, resultData);
                 mirror.android.app.Activity.mFinished.set(activity, true);
             }

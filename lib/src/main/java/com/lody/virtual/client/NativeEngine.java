@@ -8,6 +8,7 @@ import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.env.VirtualRuntime;
 import com.lody.virtual.client.ipc.VActivityManager;
 import com.lody.virtual.client.natives.NativeMethods;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.compat.BuildCompat;
 import com.lody.virtual.helper.utils.VLog;
 import com.lody.virtual.os.VUserHandle;
@@ -29,18 +30,42 @@ public class NativeEngine {
 
     private static Map<String, InstalledAppInfo> sDexOverrideMap;
 
-    private static boolean sFlag = false;
+    private static volatile boolean sLibraryLoaded = false;
+    private static volatile boolean sLaunchAttempted = false;
+    private static volatile boolean sEngineInitialized = false;
+    private static volatile boolean sHookInstalled = false;
+    private static volatile String sLastError = null;
 
     static {
         try {
             System.loadLibrary("va++");
+            sLibraryLoaded = true;
         } catch (Throwable e) {
+            sLibraryLoaded = false;
+            sLastError = "Failed to load native library libva++.so: " + e.getMessage();
             VLog.e(TAG, VLog.getStackTraceString(e));
+            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, e);
         }
     }
 
     static {
         NativeMethods.init();
+    }
+
+    public static boolean isLibraryLoaded() {
+        return sLibraryLoaded;
+    }
+
+    public static boolean isEngineInitialized() {
+        return sEngineInitialized;
+    }
+
+    public static boolean isHookInstalled() {
+        return sHookInstalled;
+    }
+
+    public static String getLastError() {
+        return sLastError;
     }
 
 
@@ -57,6 +82,9 @@ public class NativeEngine {
     }
 
     public static String getRedirectedPath(String origPath) {
+        if (!sLibraryLoaded || origPath == null) {
+            return origPath;
+        }
         try {
             return nativeGetRedirectedPath(origPath);
         } catch (Throwable e) {
@@ -66,6 +94,9 @@ public class NativeEngine {
     }
 
     public static String resverseRedirectedPath(String origPath) {
+        if (!sLibraryLoaded || origPath == null) {
+            return origPath;
+        }
         try {
             return nativeReverseRedirectedPath(origPath);
         } catch (Throwable e) {
@@ -75,6 +106,9 @@ public class NativeEngine {
     }
 
     public static void redirectDirectory(String origPath, String newPath) {
+        if (!sLibraryLoaded || origPath == null || newPath == null) {
+            return;
+        }
         if (!origPath.endsWith("/")) {
             origPath = origPath + "/";
         }
@@ -89,6 +123,9 @@ public class NativeEngine {
     }
 
     public static void redirectFile(String origPath, String newPath) {
+        if (!sLibraryLoaded || origPath == null || newPath == null) {
+            return;
+        }
         if (origPath.endsWith("/")) {
             origPath = origPath.substring(0, origPath.length() - 1);
         }
@@ -104,6 +141,9 @@ public class NativeEngine {
     }
 
     public static void whitelist(String path) {
+        if (!sLibraryLoaded || path == null) {
+            return;
+        }
         try {
             nativeIOWhitelist(path);
         } catch (Throwable e) {
@@ -112,6 +152,9 @@ public class NativeEngine {
     }
 
     public static void forbid(String path) {
+        if (!sLibraryLoaded || path == null) {
+            return;
+        }
         if (!path.endsWith("/")) {
             path = path + "/";
         }
@@ -123,6 +166,11 @@ public class NativeEngine {
     }
 
     public static void enableIORedirect() {
+        if (!sLibraryLoaded) {
+            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED,
+                    "Cannot enable IO redirect because libva++.so failed to load", null);
+            return;
+        }
         try {
             String nativeLibDir = VirtualCore.get().getContext() != null
                     ? VirtualCore.get().getContext().getApplicationInfo().nativeLibraryDir
@@ -137,26 +185,59 @@ public class NativeEngine {
             }
             nativeEnableIORedirect(soPath, Build.VERSION.SDK_INT, BuildCompat.getPreviewSDKInt());
         } catch (Throwable e) {
+            sLastError = "nativeEnableIORedirect failed: " + e.getMessage();
             VLog.e(TAG, VLog.getStackTraceString(e));
+            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, e);
         }
     }
 
-    static void launchEngine() {
-        if (sFlag) {
-            return;
+    public static synchronized boolean launchEngine() {
+        if (sEngineInitialized) {
+            return true;
+        }
+        if (sLaunchAttempted) {
+            return false;
+        }
+        sLaunchAttempted = true;
+        if (!sLibraryLoaded) {
+            sLastError = "nativeLaunchEngine aborted: libva++.so is not loaded.";
+            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, null);
+            return false;
         }
         if (NativeMethods.gOpenDexFileNative == null) {
-            VLog.w(TAG, "Skip nativeLaunchEngine because gOpenDexFileNative is unavailable on this Android version.");
-            sFlag = true;
-            return;
+            sLastError = "gOpenDexFileNative is unavailable on API " + Build.VERSION.SDK_INT + "; native VM patch skipped.";
+            VLog.w(TAG, sLastError);
+            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, null);
+            return false;
         }
         Method[] methods = {NativeMethods.gOpenDexFileNative, NativeMethods.gCameraNativeSetup, NativeMethods.gAudioRecordNativeCheckPermission};
         try {
-            nativeLaunchEngine(methods, VirtualCore.get().getHostPkg(), VirtualRuntime.isArt(), Build.VERSION.SDK_INT, NativeMethods.gCameraMethodType);
+            boolean hookOk = nativeLaunchEngine(
+                    methods,
+                    VirtualCore.get().getHostPkg(),
+                    VirtualRuntime.isArt(),
+                    Build.VERSION.SDK_INT,
+                    NativeMethods.gCameraMethodType
+            );
+            sHookInstalled = hookOk;
+            sEngineInitialized = hookOk;
+            if (!hookOk) {
+                sLastError = "nativeLaunchEngine did not install ART method offset patches on API "
+                        + Build.VERSION.SDK_INT + " (likely opaque jmethodID or unsupported ArtMethod layout).";
+                VLog.w(TAG, sLastError);
+                Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, null);
+            } else {
+                sLastError = null;
+            }
+            return hookOk;
         } catch (Throwable e) {
+            sHookInstalled = false;
+            sEngineInitialized = false;
+            sLastError = "nativeLaunchEngine threw exception: " + e.getMessage();
             VLog.e(TAG, VLog.getStackTraceString(e));
+            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, e);
+            return false;
         }
-        sFlag = true;
     }
 
     public static void onKillProcess(int pid, int signal) {
@@ -202,7 +283,7 @@ public class NativeEngine {
     }
 
 
-    private static native void nativeLaunchEngine(Object[] method, String hostPackageName, boolean isArt, int apiLevel, int cameraMethodType);
+    private static native boolean nativeLaunchEngine(Object[] method, String hostPackageName, boolean isArt, int apiLevel, int cameraMethodType);
 
     private static native void nativeMark();
 

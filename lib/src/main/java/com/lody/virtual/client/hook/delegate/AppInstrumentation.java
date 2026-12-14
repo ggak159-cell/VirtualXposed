@@ -17,6 +17,7 @@ import com.lody.virtual.client.fixer.ContextFixer;
 import com.lody.virtual.client.interfaces.IInjector;
 import com.lody.virtual.client.ipc.ActivityClientRecord;
 import com.lody.virtual.client.ipc.VActivityManager;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.compat.BundleCompat;
 import com.lody.virtual.os.VUserHandle;
 import com.lody.virtual.server.interfaces.IUiCallback;
@@ -92,6 +93,8 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
                     }
                 }
             }
+            Diagnostics.record(Diagnostics.CLASSLOADER_INITIALIZATION_FAILED, TAG,
+                    "Unable to load activity class " + className, e);
             throw e;
         }
     }
@@ -150,17 +153,17 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         VirtualCore.get().getComponentDelegate().afterActivityResume(activity);
         Intent intent = activity.getIntent();
         if (intent != null) {
-            Bundle bundle = intent.getBundleExtra("_VA_|_sender_");
-            if (bundle != null) {
-                IBinder callbackToken = BundleCompat.getBinder(bundle, "_VA_|_ui_callback_");
-                IUiCallback callback = IUiCallback.Stub.asInterface(callbackToken);
-                if (callback != null) {
-                    try {
+            try {
+                Bundle bundle = intent.getBundleExtra("_VA_|_sender_");
+                if (bundle != null) {
+                    IBinder callbackToken = BundleCompat.getBinder(bundle, "_VA_|_ui_callback_");
+                    IUiCallback callback = IUiCallback.Stub.asInterface(callbackToken);
+                    if (callback != null) {
                         callback.onAppOpened(VClientImpl.get().getCurrentPackage(), VUserHandle.myUserId());
-                    } catch (RemoteException e) {
-                        e.printStackTrace();
                     }
                 }
+            } catch (Throwable t) {
+                t.printStackTrace();
             }
         }
     }

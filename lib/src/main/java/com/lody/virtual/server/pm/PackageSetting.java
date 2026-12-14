@@ -39,6 +39,10 @@ public class PackageSetting implements Parcelable {
     }
 
     protected PackageSetting(Parcel in) {
+        this(in, true);
+    }
+
+    protected PackageSetting(Parcel in, boolean readTimestamps) {
         this.packageName = in.readString();
         this.apkPath = in.readString();
         this.libPath = in.readString();
@@ -50,10 +54,23 @@ public class PackageSetting implements Parcelable {
             this.userState = new SparseArray<>();
         }
         this.skipDexOpt = in.readByte() != 0;
+        if (readTimestamps) {
+            this.firstInstallTime = in.readLong();
+            this.lastUpdateTime = in.readLong();
+        }
     }
 
     public InstalledAppInfo getAppInfo() {
-        return new InstalledAppInfo(packageName, apkPath, libPath, dependSystem, skipDexOpt, appId, PackageCacheManager.get(packageName).xposedModule);
+        com.lody.virtual.server.pm.parser.VPackage vPackage = PackageCacheManager.get(packageName);
+        return new InstalledAppInfo(
+                packageName,
+                apkPath,
+                libPath,
+                dependSystem,
+                skipDexOpt,
+                appId,
+                vPackage != null ? vPackage.xposedModule : null
+        );
     }
 
     PackageUserState modifyUserState(int userId) {
@@ -102,6 +119,8 @@ public class PackageSetting implements Parcelable {
         //noinspection unchecked
         dest.writeSparseArray((SparseArray) this.userState);
         dest.writeByte(this.skipDexOpt ? (byte) 1 : (byte) 0);
+        dest.writeLong(this.firstInstallTime);
+        dest.writeLong(this.lastUpdateTime);
     }
 
     public boolean isLaunched(int userId) {

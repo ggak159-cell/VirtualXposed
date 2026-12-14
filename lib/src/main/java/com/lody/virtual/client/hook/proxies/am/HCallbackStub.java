@@ -13,6 +13,7 @@ import com.lody.virtual.client.VClientImpl;
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.interfaces.IInjector;
 import com.lody.virtual.client.ipc.VActivityManager;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.utils.ComponentUtils;
 import com.lody.virtual.helper.utils.Reflect;
 import com.lody.virtual.helper.utils.VLog;
@@ -100,7 +101,12 @@ public class HCallbackStub implements Handler.Callback, IInjector {
                 } else if (CREATE_SERVICE == msg.what) {
                     if (!VClientImpl.get().isBound()) {
                         ServiceInfo info = Reflect.on(msg.obj).get("info");
-                        VClientImpl.get().bindApplication(info.packageName, info.processName);
+                        if (info != null) {
+                            VClientImpl.get().bindApplication(info.packageName, info.processName);
+                        } else {
+                            Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
+                                    "CREATE_SERVICE missing ServiceInfo", (String) null);
+                        }
                     }
                 } else if (SCHEDULE_CRASH == msg.what) {
                     // to avoid the exception send from System.
@@ -137,14 +143,26 @@ public class HCallbackStub implements Handler.Callback, IInjector {
         if (VClientImpl.get().getToken() == null) {
             InstalledAppInfo installedAppInfo = VirtualCore.get().getInstalledAppInfo(info.packageName, 0);
             if (installedAppInfo == null) {
-                return true;
+                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
+                        "InstalledAppInfo missing during launch for " + info.packageName, (String) null);
+                return false;
             }
             VActivityManager.get().processRestarted(info.packageName, info.processName, saveInstance.userId);
+            if (VClientImpl.get().getToken() == null) {
+                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
+                        "processRestarted failed to initialize client token for " + info.packageName, (String) null);
+                return false;
+            }
             getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
             return false;
         }
         if (!VClientImpl.get().isBound()) {
             VClientImpl.get().bindApplication(info.packageName, info.processName);
+            if (!VClientImpl.get().isBound()) {
+                Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
+                        "bindApplication failed to bind " + info.packageName, (String) null);
+                return false;
+            }
             getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
             return false;
         }
@@ -260,10 +278,61 @@ public class HCallbackStub implements Handler.Callback, IInjector {
         } catch (Throwable ignored) {
         }
         try {
-            return Reflect.on(clientTransaction).call("getActivityToken").get();
+            IBinder token = Reflect.on(clientTransaction).call("getActivityToken").get();
+            if (token != null) {
+                return token;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            return Reflect.on(clientTransaction).field("mActivityToken").get();
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    private Intent extractLaunchItemIntent(Object launchItem) {
+        try {
+            return Reflect.on(launchItem).field("mIntent").get();
+        } catch (Throwable ignored) {
+        }
+        try {
+            return Reflect.on(launchItem).call("getIntent").get();
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private boolean writeLaunchItemFields(Object launchItem, Intent intent, ActivityInfo info) {
+        boolean intentWritten = false;
+        boolean infoWritten = false;
+        try {
+            Reflect.on(launchItem).set("mIntent", intent);
+            intentWritten = true;
+        } catch (Throwable t) {
+            try {
+                Reflect.on(launchItem).call("setIntent", intent);
+                intentWritten = true;
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            Reflect.on(launchItem).set("mInfo", info);
+            infoWritten = true;
+        } catch (Throwable t) {
+            try {
+                Reflect.on(launchItem).call("setActivityInfo", info);
+                infoWritten = true;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (!intentWritten || !infoWritten) {
+            Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED, TAG,
+                    "Failed to rewrite LaunchActivityItem fields (intentWritten=" + intentWritten + ", infoWritten=" + infoWritten + ")",
+                    (String) null);
+            return false;
+        }
+        return true;
     }
 
     private boolean handleLaunchActivity2(Message msg) {
@@ -273,7 +342,7 @@ public class HCallbackStub implements Handler.Callback, IInjector {
             for (Object callBacks : clientTransactionItemCallBacks) {
                 try {
                     if (callBacks != null && callBacks.getClass().getName().contains("LaunchActivityItem")) {
-                        Intent stubIntent = Reflect.on(callBacks).field("mIntent").get();
+                        Intent stubIntent = extractLaunchItemIntent(callBacks);
                         final StubActivityRecord saveInstance = new StubActivityRecord(stubIntent);
                         if (saveInstance.intent == null) {
                             return true;
@@ -282,21 +351,39 @@ public class HCallbackStub implements Handler.Callback, IInjector {
                         Intent intent = saveInstance.intent;
                         ComponentName caller = saveInstance.caller;
                         IBinder token = resolveActivityToken(clientTransaction, callBacks);
+                        if (token == null) {
+                            VLog.w(TAG, "Unable to resolve ActivityToken from ClientTransaction or LaunchActivityItem for %s",
+                                    intent.getComponent());
+                        }
                         ActivityInfo info = saveInstance.info;
                         if (info == null) {
-                            return true;
+                            Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, TAG,
+                                    "LaunchActivityItem missing ActivityInfo in StubActivityRecord", (String) null);
+                            return false;
                         }
                         if (VClientImpl.get().getToken() == null) {
                             InstalledAppInfo installedAppInfo = VirtualCore.get().getInstalledAppInfo(info.packageName, 0);
                             if (installedAppInfo == null) {
-                                return true;
+                                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
+                                        "InstalledAppInfo missing for " + info.packageName, (String) null);
+                                return false;
                             }
                             VActivityManager.get().processRestarted(info.packageName, info.processName, saveInstance.userId);
+                            if (VClientImpl.get().getToken() == null) {
+                                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
+                                        "processRestarted failed to assign client token for " + info.packageName, (String) null);
+                                return false;
+                            }
                             getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
                             return false;
                         }
                         if (!VClientImpl.get().isBound()) {
                             VClientImpl.get().bindApplication(info.packageName, info.processName);
+                            if (!VClientImpl.get().isBound()) {
+                                Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
+                                        "bindApplication failed for " + info.packageName, (String) null);
+                                return false;
+                            }
                             getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
                             return false;
                         }
@@ -305,13 +392,16 @@ public class HCallbackStub implements Handler.Callback, IInjector {
                         ClassLoader appClassLoader = VClientImpl.get().getClassLoader(info.applicationInfo);
 
                         intent.setExtrasClassLoader(appClassLoader);
-                        Reflect.on(callBacks).set("mIntent", saveInstance.intent);
-                        Reflect.on(callBacks).set("mInfo", saveInstance.info);
+                        if (!writeLaunchItemFields(callBacks, saveInstance.intent, saveInstance.info)) {
+                            return false;
+                        }
 
                         return true;
                     }
                 } catch (Throwable e) {
-                    e.printStackTrace();
+                    Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, TAG,
+                            "handleLaunchActivity2 threw exception", e);
+                    return false;
                 }
             }
         }

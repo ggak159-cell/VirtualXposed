@@ -17,6 +17,7 @@ import android.util.SparseArray;
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.env.VirtualRuntime;
 import com.lody.virtual.client.stub.VASettings;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.compat.ActivityManagerCompat;
 import com.lody.virtual.helper.utils.ArrayUtils;
 import com.lody.virtual.helper.utils.ClassUtils;
@@ -29,9 +30,12 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.ListIterator;
 
+import mirror.RefMethod;
 import mirror.android.app.ActivityManagerNative;
+import mirror.android.app.ActivityTaskManager;
 import mirror.android.app.ActivityThread;
 import mirror.android.app.IActivityManager;
+import mirror.android.app.IActivityTaskManager;
 import mirror.android.app.IApplicationThread;
 import mirror.com.android.internal.R_Hide;
 
@@ -105,9 +109,13 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
     }
 
     private TaskRecord findTaskByIntentLocked(int userId, Intent intent) {
+        ComponentName targetComp = intent != null ? intent.getComponent() : null;
+        if (targetComp == null) {
+            return null;
+        }
         for (int i = 0; i < this.mHistory.size(); i++) {
             TaskRecord r = this.mHistory.valueAt(i);
-            if (userId == r.userId && r.taskRoot != null && intent.getComponent().equals(r.taskRoot.getComponent())) {
+            if (userId == r.userId && r.taskRoot != null && targetComp.equals(r.taskRoot.getComponent())) {
                 return r;
             }
         }
@@ -213,6 +221,11 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
 
 
     int startActivitiesLocked(int userId, Intent[] intents, ActivityInfo[] infos, String[] resolvedTypes, IBinder token, Bundle options) {
+        if (intents == null || infos == null || intents.length == 0 || infos.length != intents.length) {
+            Diagnostics.record(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "ActivityStack",
+                    "Empty or mismatched intents in startActivitiesLocked", (String) null);
+            return ActivityManagerCompat.START_INTENT_NOT_RESOLVED;
+        }
         optimizeTasksLocked();
         ReuseTarget reuseTarget = ReuseTarget.CURRENT;
         Intent intent = intents[0];
@@ -249,21 +262,30 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
         TaskRecord reuseTask = null;
         if (reuseTarget == ReuseTarget.AFFINITY) {
             reuseTask = findTaskByAffinityLocked(userId, affinity);
-        } else if (reuseTarget == ReuseTarget.CURRENT) {
+        } else if (reuseTarget == ReuseTarget.CURRENT && resultTo != null) {
             reuseTask = resultTo.task;
         } else if (reuseTarget == ReuseTarget.DOCUMENT) {
             reuseTask = findTaskByIntentLocked(userId, intent);
         }
         Intent[] destIntents = startActivitiesProcess(userId, intents, infos, resultTo);
+        for (int i = 0; i < destIntents.length; i++) {
+            if (destIntents[i] == null) {
+                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "ActivityStack",
+                        "Failed to start virtual process for activity index " + i + " (" + infos[i].packageName + ")", (String) null);
+                return ActivityManagerCompat.START_ABORTED;
+            }
+        }
+        Bundle finalOptions = withBackgroundLaunchAllowedOptions(options);
         if (reuseTask == null) {
-            realStartActivitiesLocked(null, destIntents, resolvedTypes, options);
+            return realStartActivitiesLocked(null, destIntents, resolvedTypes, finalOptions);
         } else {
             ActivityRecord top = topActivityInTask(reuseTask);
             if (top != null) {
-                realStartActivitiesLocked(top.token, destIntents, resolvedTypes, options);
+                return realStartActivitiesLocked(top.token, destIntents, resolvedTypes, finalOptions);
+            } else {
+                return realStartActivitiesLocked(null, destIntents, resolvedTypes, finalOptions);
             }
         }
-        return 0;
     }
 
     private Intent[] startActivitiesProcess(int userId, Intent[] intents, ActivityInfo[] infos, ActivityRecord resultTo) {
@@ -289,6 +311,14 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
     private Bundle startActivityInternalLocked(int userId, Intent intent, ActivityInfo info, IBinder resultTo, Bundle options,
                                                String resultWho, int requestCode, boolean returnStubIntentForNewTask) {
         Bundle resultBundle = new Bundle();
+        if (intent == null || info == null) {
+            Diagnostics.record(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "ActivityStack",
+                    "Missing intent or ActivityInfo in startActivityInternalLocked", (String) null);
+            Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND,
+                    "Target activity metadata could not be resolved.");
+            resultBundle.putInt("result", ActivityManagerCompat.START_INTENT_NOT_RESOLVED);
+            return resultBundle;
+        }
         optimizeTasksLocked();
 
         Intent destIntent;
@@ -394,6 +424,9 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
         if (reuseTask == null) {
             Intent newTaskStub = prepareNewTaskStubIntentLocked(userId, intent, info);
             if (newTaskStub == null) {
+                Diagnostics.DiagnosticRecord rec = Diagnostics.getLastError(Diagnostics.VIRTUAL_PROCESS_START_FAILED);
+                String msg = rec != null ? rec.toString() : ("Failed to initialize virtual process for " + info.packageName);
+                Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
                 resultBundle.putInt("result", ActivityManagerCompat.START_ABORTED);
                 return resultBundle;
             }
@@ -403,6 +436,12 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
                 return resultBundle;
             }
             int startRes = startStubIntentFromServer(newTaskStub, options);
+            if (startRes < 0) {
+                Diagnostics.DiagnosticRecord rec = Diagnostics.getLastError(Diagnostics.STUB_ACTIVITY_FAILED);
+                Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.STUB_ACTIVITY_FAILED,
+                        rec != null ? rec.toString() : "Host refused stub activity start from server process.");
+                resultBundle.putParcelable("stubIntent", newTaskStub);
+            }
             resultBundle.putInt("result", startRes);
             return resultBundle;
         } else {
@@ -411,7 +450,8 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
                 try {
                     mAM.moveTaskToFront(reuseTask.taskId, 0);
                 } catch (Throwable e) {
-                    e.printStackTrace();
+                    Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "ActivityStack",
+                            "moveTaskToFront failed for taskId=" + reuseTask.taskId, e);
                 }
             }
             boolean startTaskToFront = !clearTask && !clearTop && ComponentUtils.isSameIntent(intent, reuseTask.taskRoot);
@@ -440,6 +480,9 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
             }
             destIntent = startActivityProcess(userId, sourceRecord, intent, info);
             if (destIntent == null) {
+                Diagnostics.DiagnosticRecord rec = Diagnostics.getLastError(Diagnostics.VIRTUAL_PROCESS_START_FAILED);
+                String msg = rec != null ? rec.toString() : ("Failed to initialize virtual process for " + info.packageName);
+                Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
                 resultBundle.putInt("result", ActivityManagerCompat.START_ABORTED);
                 return resultBundle;
             }
@@ -447,6 +490,9 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
             if (!started) {
                 Intent fallbackStub = prepareNewTaskStubIntentLocked(userId, intent, info);
                 if (fallbackStub == null) {
+                    Diagnostics.DiagnosticRecord rec = Diagnostics.getLastError(Diagnostics.VIRTUAL_PROCESS_START_FAILED);
+                    Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.VIRTUAL_PROCESS_START_FAILED,
+                            rec != null ? rec.toString() : ("Failed to start fallback stub for " + info.packageName));
                     resultBundle.putInt("result", ActivityManagerCompat.START_ABORTED);
                     return resultBundle;
                 }
@@ -455,7 +501,14 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
                     resultBundle.putInt("result", 0);
                     return resultBundle;
                 }
-                resultBundle.putInt("result", startStubIntentFromServer(fallbackStub, options));
+                int startRes = startStubIntentFromServer(fallbackStub, options);
+                if (startRes < 0) {
+                    Diagnostics.DiagnosticRecord rec = Diagnostics.getLastError(Diagnostics.STUB_ACTIVITY_FAILED);
+                    Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.STUB_ACTIVITY_FAILED,
+                            rec != null ? rec.toString() : "Fallback stub launch failed.");
+                    resultBundle.putParcelable("stubIntent", fallbackStub);
+                }
+                resultBundle.putInt("result", startRes);
                 return resultBundle;
             }
             resultBundle.putInt("result", 0);
@@ -490,7 +543,8 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
             }
             return 0;
         } catch (Throwable e) {
-            e.printStackTrace();
+            Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "ActivityStack",
+                    "Server-side stub activity launch threw " + e.getClass().getSimpleName(), e);
             return ActivityManagerCompat.START_ABORTED;
         }
     }
@@ -546,68 +600,141 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
         ActivityRecord top = topActivityInTask(task);
         if (top != null && top.process != null && top.process.client != null && top.process.client.asBinder().isBinderAlive()) {
             try {
-                realStartActivityLocked(top.token, destIntent, resultWho, requestCode, withBackgroundLaunchAllowedOptions(options));
-                return true;
+                int res = realStartActivityLocked(top.token, destIntent, resultWho, requestCode, withBackgroundLaunchAllowedOptions(options));
+                return res >= 0;
             } catch (Throwable e) {
-                e.printStackTrace();
+                Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "ActivityStack",
+                        "realStartActivityLocked threw exception", e);
             }
         }
         return false;
     }
 
-
-    private void realStartActivitiesLocked(IBinder resultTo, Intent[] intents, String[] resolvedTypes, Bundle options) {
-        Class<?>[] types = IActivityManager.startActivities.paramList();
-        Object[] args = new Object[types.length];
-        if (types[0] == IApplicationThread.TYPE) {
-            args[0] = ActivityThread.getApplicationThread.call(VirtualCore.mainThread());
+    private static void populateCallingPackageArgs(Class<?>[] types, Object[] args, int boundaryIndex) {
+        String hostPkg = VirtualCore.get().getHostPkg();
+        boolean setCallingPkg = false;
+        for (int i = 0; i < boundaryIndex && i < types.length; i++) {
+            if (types[i] == String.class) {
+                if (!setCallingPkg) {
+                    args[i] = hostPkg;
+                    setCallingPkg = true;
+                } else {
+                    // callingFeatureId slot (API 30+): keep null unless explicit attribution exists
+                    args[i] = null;
+                }
+            }
         }
-        int pkgIndex = ArrayUtils.protoIndexOf(types, String.class);
-        int intentsIndex = ArrayUtils.protoIndexOf(types, Intent[].class);
-        int resultToIndex = ArrayUtils.protoIndexOf(types, IBinder.class, 2);
-        int optionsIndex = ArrayUtils.protoIndexOf(types, Bundle.class);
-        int resolvedTypesIndex = intentsIndex + 1;
-        if (pkgIndex != -1) {
-            args[pkgIndex] = VirtualCore.get().getHostPkg();
-        }
-        args[intentsIndex] = intents;
-        args[resultToIndex] = resultTo;
-        args[resolvedTypesIndex] = resolvedTypes;
-        args[optionsIndex] = options;
-        ClassUtils.fixArgs(types, args);
-        IActivityManager.startActivities.call(ActivityManagerNative.getDefault.call(),
-                (Object[]) args);
     }
 
-    private void realStartActivityLocked(IBinder resultTo, Intent intent, String resultWho, int requestCode,
-                                         Bundle options) {
-        Class<?>[] types = mirror.android.app.IActivityManager.startActivity.paramList();
+    private static Object resolveStartTarget(boolean useAtm) {
+        if (useAtm && ActivityTaskManager.getService != null) {
+            Object atm = ActivityTaskManager.getService.call();
+            if (atm != null) {
+                return atm;
+            }
+        }
+        return ActivityManagerNative.getDefault != null ? ActivityManagerNative.getDefault.call() : null;
+    }
+
+    private int realStartActivitiesLocked(IBinder resultTo, Intent[] intents, String[] resolvedTypes, Bundle options) {
+        boolean useAtm = Build.VERSION.SDK_INT >= 29
+                && IActivityTaskManager.startActivities != null
+                && ActivityTaskManager.getService != null;
+        RefMethod<Integer> method = useAtm ? IActivityTaskManager.startActivities : IActivityManager.startActivities;
+        Object service = resolveStartTarget(useAtm);
+        if (method == null || service == null) {
+            Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED, "ActivityStack",
+                    "Unavailable startActivities framework target (useAtm=" + useAtm + ")", (String) null);
+            return ActivityManagerCompat.START_ABORTED;
+        }
+        Class<?>[] types = method.paramList();
         Object[] args = new Object[types.length];
-        if (types[0] == IApplicationThread.TYPE) {
+        if (types.length > 0 && types[0] == IApplicationThread.TYPE) {
             args[0] = ActivityThread.getApplicationThread.call(VirtualCore.mainThread());
         }
-        int intentIndex = ArrayUtils.protoIndexOf(types, Intent.class);
-        int resultToIndex = ArrayUtils.protoIndexOf(types, IBinder.class, 2);
+        int intentsIndex = ArrayUtils.protoIndexOf(types, Intent[].class);
+        if (intentsIndex == -1) {
+            Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED, "ActivityStack",
+                    "Intent[] parameter missing in startActivities signature", (String) null);
+            return ActivityManagerCompat.START_ABORTED;
+        }
+        populateCallingPackageArgs(types, args, intentsIndex);
+        int resultToIndex = ArrayUtils.protoIndexOf(types, IBinder.class, intentsIndex + 1);
+        if (resultToIndex == -1) {
+            resultToIndex = ArrayUtils.protoIndexOf(types, IBinder.class, 1);
+        }
         int optionsIndex = ArrayUtils.protoIndexOf(types, Bundle.class);
-        int resolvedTypeIndex = intentIndex + 1;
-        int resultWhoIndex = resultToIndex + 1;
-        int requestCodeIndex = resultToIndex + 2;
-
-        args[intentIndex] = intent;
-        args[resultToIndex] = resultTo;
-        args[resultWhoIndex] = resultWho;
-        args[requestCodeIndex] = requestCode;
+        int resolvedTypesIndex = intentsIndex + 1;
+        args[intentsIndex] = intents;
+        if (resultToIndex != -1) {
+            args[resultToIndex] = resultTo;
+        }
+        if (resolvedTypesIndex < types.length && types[resolvedTypesIndex] == String[].class) {
+            args[resolvedTypesIndex] = resolvedTypes;
+        }
         if (optionsIndex != -1) {
             args[optionsIndex] = options;
         }
-        args[resolvedTypeIndex] = intent.getType();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2) {
-            args[intentIndex - 1] = VirtualCore.get().getHostPkg();
+        ClassUtils.fixArgs(types, args);
+        try {
+            Integer res = method.callWithException(service, (Object[]) args);
+            return res != null ? res : 0;
+        } catch (Throwable e) {
+            Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "ActivityStack",
+                    "realStartActivitiesLocked failed", e);
+            return ActivityManagerCompat.START_ABORTED;
+        }
+    }
+
+    private int realStartActivityLocked(IBinder resultTo, Intent intent, String resultWho, int requestCode,
+                                        Bundle options) throws Throwable {
+        boolean useAtm = Build.VERSION.SDK_INT >= 29
+                && IActivityTaskManager.startActivity != null
+                && ActivityTaskManager.getService != null;
+        RefMethod<Integer> method = useAtm ? IActivityTaskManager.startActivity : IActivityManager.startActivity;
+        Object service = resolveStartTarget(useAtm);
+        if (method == null || service == null) {
+            throw new IllegalStateException("Unavailable startActivity framework target (useAtm=" + useAtm + ")");
+        }
+        Class<?>[] types = method.paramList();
+        Object[] args = new Object[types.length];
+        if (types.length > 0 && types[0] == IApplicationThread.TYPE) {
+            args[0] = ActivityThread.getApplicationThread.call(VirtualCore.mainThread());
+        }
+        int intentIndex = ArrayUtils.protoIndexOf(types, Intent.class);
+        if (intentIndex == -1) {
+            throw new IllegalStateException("Intent parameter missing in startActivity signature");
+        }
+        populateCallingPackageArgs(types, args, intentIndex);
+        int resolvedTypeIndex = intentIndex + 1;
+        int resultToIndex = ArrayUtils.protoIndexOf(types, IBinder.class, resolvedTypeIndex);
+        if (resultToIndex == -1) {
+            resultToIndex = ArrayUtils.protoIndexOf(types, IBinder.class, 1);
+        }
+        int optionsIndex = ArrayUtils.protoIndexOf(types, Bundle.class);
+
+        args[intentIndex] = intent;
+        if (resolvedTypeIndex < types.length && types[resolvedTypeIndex] == String.class) {
+            args[resolvedTypeIndex] = intent.getType();
+        }
+        if (resultToIndex != -1) {
+            args[resultToIndex] = resultTo;
+            int resultWhoIndex = resultToIndex + 1;
+            int requestCodeIndex = resultToIndex + 2;
+            if (resultWhoIndex < types.length && types[resultWhoIndex] == String.class) {
+                args[resultWhoIndex] = resultWho;
+            }
+            if (requestCodeIndex < types.length && (types[requestCodeIndex] == int.class || types[requestCodeIndex] == Integer.class)) {
+                args[requestCodeIndex] = requestCode;
+            }
+        }
+        if (optionsIndex != -1) {
+            args[optionsIndex] = options;
         }
         ClassUtils.fixArgs(types, args);
 
-        mirror.android.app.IActivityManager.startActivity.call(ActivityManagerNative.getDefault.call(),
-                (Object[]) args);
+        Integer res = method.callWithException(service, (Object[]) args);
+        return res != null ? res : 0;
     }
 
     private String fetchStubActivity(int vpid, ActivityInfo targetInfo) {
@@ -627,14 +754,21 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
                 showWallpaper = ent.array.getBoolean(R_Styleable_Window_windowShowWallpaper, false);
                 isTranslucent = ent.array.getBoolean(R_Styleable_Window_windowIsTranslucent, false);
                 isFloating = ent.array.getBoolean(R_Styleable_Window_windowIsFloating, false);
-            }else{
-                Resources resources=VirtualCore.get().getResources(targetInfo.packageName);
-                if(resources!=null) {
-                    TypedArray typedArray = resources.newTheme().obtainStyledAttributes(targetInfo.theme, R_Styleable_Window);
-                    if(typedArray!=null){
-                        showWallpaper = typedArray.getBoolean(R_Styleable_Window_windowShowWallpaper, false);
-                        isTranslucent = typedArray.getBoolean(R_Styleable_Window_windowIsTranslucent, false);
-                        isFloating = typedArray.getBoolean(R_Styleable_Window_windowIsFloating, false);
+            } else {
+                Resources resources = VirtualCore.get().getResources(targetInfo.packageName);
+                if (resources != null) {
+                    TypedArray typedArray = null;
+                    try {
+                        typedArray = resources.newTheme().obtainStyledAttributes(targetInfo.theme, R_Styleable_Window);
+                        if (typedArray != null) {
+                            showWallpaper = typedArray.getBoolean(R_Styleable_Window_windowShowWallpaper, false);
+                            isTranslucent = typedArray.getBoolean(R_Styleable_Window_windowIsTranslucent, false);
+                            isFloating = typedArray.getBoolean(R_Styleable_Window_windowIsFloating, false);
+                        }
+                    } finally {
+                        if (typedArray != null) {
+                            typedArray.recycle();
+                        }
                     }
                 }
             }

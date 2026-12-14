@@ -27,6 +27,10 @@
     <string name="no_apps_found">No applications found</string>
     <string name="install_zero">Install (0)</string>
     <string name="open_app_failed">Unable to start cloned app</string>
+    <string name="open_app_failed_detail">Code: %1$s\nPackage: %2$s\nUser: %3$d\n\n%4$s</string>
+    <string name="open_app_timeout_detail">Timed out waiting for %1$s to start its launcher activity.\n\nLast diagnostic: %2$s</string>
+    <string name="select_launcher_activity">Choose Launcher Activity</string>
+    <string name="dialog_ok">OK</string>
 
     <!-- Menu Titles -->
     <string name="menu_xposed_manager">Xposed Manager</string>

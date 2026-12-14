@@ -233,6 +233,10 @@ public class VPackage implements Parcelable {
             super(info);
         }
 
+        public ActivityIntentInfo(IntentFilter filter, boolean hasDefault) {
+            super(filter, hasDefault);
+        }
+
         protected ActivityIntentInfo(Parcel in) {
             super(in);
         }
@@ -245,6 +249,10 @@ public class VPackage implements Parcelable {
             super(info);
         }
 
+        public ServiceIntentInfo(IntentFilter filter, boolean hasDefault) {
+            super(filter, hasDefault);
+        }
+
         protected ServiceIntentInfo(Parcel in) {
             super(in);
         }
@@ -255,6 +263,10 @@ public class VPackage implements Parcelable {
 
         public ProviderIntentInfo(PackageParser.IntentInfo info) {
             super(info);
+        }
+
+        public ProviderIntentInfo(IntentFilter filter, boolean hasDefault) {
+            super(filter, hasDefault);
         }
 
         protected ProviderIntentInfo(Parcel in) {
@@ -282,19 +294,27 @@ public class VPackage implements Parcelable {
         public int logo;
         public int banner;
 
-        public IntentInfo(PackageParser.IntentInfo info) {
-            this.filter = info != null ? new IntentFilter(info) : null;
-            this.hasDefault = info.hasDefault;
-            this.labelRes = info.labelRes;
-            if (info.nonLocalizedLabel != null) {
-                this.nonLocalizedLabel = info.nonLocalizedLabel.toString();
-            }
-            this.icon = info.icon;
-            this.logo = info.logo;
-            if (Build.VERSION.SDK_INT > Build.VERSION_CODES.KITKAT) {
-                this.banner = info.banner;
-            }
+        public IntentInfo(IntentFilter filter, boolean hasDefault) {
+            this.filter = filter != null ? new IntentFilter(filter) : new IntentFilter();
+            this.hasDefault = hasDefault;
+        }
 
+        public IntentInfo(PackageParser.IntentInfo info) {
+            if (info != null) {
+                this.filter = new IntentFilter(info);
+                this.hasDefault = info.hasDefault;
+                this.labelRes = info.labelRes;
+                if (info.nonLocalizedLabel != null) {
+                    this.nonLocalizedLabel = info.nonLocalizedLabel.toString();
+                }
+                this.icon = info.icon;
+                this.logo = info.logo;
+                if (Build.VERSION.SDK_INT > Build.VERSION_CODES.KITKAT) {
+                    this.banner = info.banner;
+                }
+            } else {
+                this.filter = new IntentFilter();
+            }
         }
 
         protected IntentInfo(Parcel in) {
@@ -326,7 +346,7 @@ public class VPackage implements Parcelable {
 
     public static class Component<II extends IntentInfo> {
         public VPackage owner;
-        public ArrayList<II> intents;
+        public ArrayList<II> intents = new ArrayList<>(0);
         public String className;
         public Bundle metaData;
         private ComponentName componentName;

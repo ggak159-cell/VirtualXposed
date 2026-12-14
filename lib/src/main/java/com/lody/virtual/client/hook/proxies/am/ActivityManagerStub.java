@@ -17,6 +17,7 @@ import com.lody.virtual.client.hook.base.ReplaceLastUidMethodProxy;
 import com.lody.virtual.client.hook.base.ResultStaticMethodProxy;
 import com.lody.virtual.client.hook.base.StaticMethodProxy;
 import com.lody.virtual.client.ipc.VActivityManager;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.compat.BuildCompat;
 import com.lody.virtual.helper.compat.ParceledListSliceCompat;
 import com.lody.virtual.remote.AppTaskInfo;
@@ -57,6 +58,8 @@ public class ActivityManagerStub extends MethodInvocationProxy<MethodInvocationS
     @Override
     public void inject() throws Throwable {
         if (getInvocationStub().getProxyInterface() == null) {
+            Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED,
+                    "ActivityManagerStub proxyInterface is null (failed to resolve IActivityManager)", null);
             return;
         }
         if (BuildCompat.isOreo()) {
@@ -65,6 +68,9 @@ public class ActivityManagerStub extends MethodInvocationProxy<MethodInvocationS
                     ? ActivityManagerOreo.IActivityManagerSingleton.get() : null;
             if (singleton != null && Singleton.mInstance != null) {
                 Singleton.mInstance.set(singleton, getInvocationStub().getProxyInterface());
+            } else {
+                Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED,
+                        "IActivityManagerSingleton unavailable on API " + Build.VERSION.SDK_INT, null);
             }
         } else {
             if (ActivityManagerNative.gDefault != null) {

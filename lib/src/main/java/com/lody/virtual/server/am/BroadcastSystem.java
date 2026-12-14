@@ -142,15 +142,17 @@ public class BroadcastSystem {
         }
     }
 
-    private void registerReceiverCompat(BroadcastReceiver receiver, IntentFilter filter) {
+    private boolean registerReceiverCompat(BroadcastReceiver receiver, IntentFilter filter) {
         try {
             if (Build.VERSION.SDK_INT >= 33) {
                 mContext.registerReceiver(receiver, filter, null, mScheduler, Context.RECEIVER_EXPORTED);
             } else {
                 mContext.registerReceiver(receiver, filter, null, mScheduler);
             }
+            return true;
         } catch (Throwable e) {
             VLog.e(TAG, "registerReceiver failed: " + e.getMessage());
+            return false;
         }
     }
 
@@ -158,22 +160,31 @@ public class BroadcastSystem {
         PackageSetting setting = (PackageSetting) p.mExtras;
         for (VPackage.ActivityComponent receiver : p.receivers) {
             ActivityInfo info = receiver.info;
-            List<BroadcastReceiver> receivers = mReceivers.get(p.packageName);
-            if (receivers == null) {
-                receivers = new ArrayList<>();
-                mReceivers.put(p.packageName, receivers);
+            List<BroadcastReceiver> receivers;
+            synchronized (mReceivers) {
+                receivers = mReceivers.get(p.packageName);
+                if (receivers == null) {
+                    receivers = new ArrayList<>();
+                    mReceivers.put(p.packageName, receivers);
+                }
             }
             String componentAction = String.format("_VA_%s_%s", info.packageName, info.name);
             IntentFilter componentFilter = new IntentFilter(componentAction);
             BroadcastReceiver r = new StaticBroadcastReceiver(setting.appId, info, componentFilter);
-            registerReceiverCompat(r, componentFilter);
-            receivers.add(r);
+            if (registerReceiverCompat(r, componentFilter)) {
+                synchronized (mReceivers) {
+                    receivers.add(r);
+                }
+            }
             for (VPackage.ActivityIntentInfo ci : receiver.intents) {
                 IntentFilter cloneFilter = new IntentFilter(ci.filter);
                 SpecialComponentList.protectIntentFilter(cloneFilter);
                 r = new StaticBroadcastReceiver(setting.appId, info, cloneFilter);
-                registerReceiverCompat(r, cloneFilter);
-                receivers.add(r);
+                if (registerReceiverCompat(r, cloneFilter)) {
+                    synchronized (mReceivers) {
+                        receivers.add(r);
+                    }
+                }
             }
         }
     }
@@ -195,7 +206,10 @@ public class BroadcastSystem {
             List<BroadcastReceiver> receivers = mReceivers.get(packageName);
             if (receivers != null) {
                 for (BroadcastReceiver r : receivers) {
-                    mContext.unregisterReceiver(r);
+                    try {
+                        mContext.unregisterReceiver(r);
+                    } catch (IllegalArgumentException ignored) {
+                    }
                 }
             }
             mReceivers.remove(packageName);

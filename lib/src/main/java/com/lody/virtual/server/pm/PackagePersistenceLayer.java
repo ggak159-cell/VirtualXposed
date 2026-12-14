@@ -15,9 +15,11 @@ import java.util.Arrays;
 class PackagePersistenceLayer extends PersistenceLayer {
 
     private static final char[] MAGIC = {'v', 'p', 'k', 'g'};
-    private static final int CURRENT_VERSION = 3;
+    private static final int VERSION_V3 = 3;
+    private static final int CURRENT_VERSION = 4;
 
     private VAppManagerService mService;
+    private int mLoadedVersion = CURRENT_VERSION;
 
     PackagePersistenceLayer(VAppManagerService service) {
         super(VEnvironment.getPackageListFile());
@@ -56,12 +58,15 @@ class PackagePersistenceLayer extends PersistenceLayer {
     public void readPersistenceData(Parcel p) {
         int count = p.readInt();
         if (count <= 0 || count > 10000) {
+            mLoadedVersion = CURRENT_VERSION;
             return;
         }
+        boolean readTimestamps = mLoadedVersion >= CURRENT_VERSION;
+        mLoadedVersion = CURRENT_VERSION;
         java.util.List<PackageSetting> settings = new java.util.ArrayList<>(count);
         while (count-- > 0) {
             try {
-                PackageSetting setting = new PackageSetting(p);
+                PackageSetting setting = new PackageSetting(p, readTimestamps);
                 settings.add(setting);
             } catch (Throwable t) {
                 t.printStackTrace();
@@ -79,7 +84,10 @@ class PackagePersistenceLayer extends PersistenceLayer {
 
     @Override
     public boolean onVersionConflict(int fileVersion, int currentVersion) {
-        // I am so lazy to process it...
+        if (fileVersion == VERSION_V3 && currentVersion == CURRENT_VERSION) {
+            mLoadedVersion = fileVersion;
+            return true;
+        }
         return false;
     }
 

@@ -194,7 +194,7 @@ class MethodProxies {
             if (pkgName.equals(getHostPkg())) {
                 return method.invoke(who, args);
             }
-            int uid = VPackageManager.get().getPackageUid(pkgName, 0);
+            int uid = VPackageManager.get().getPackageUid(pkgName, VUserHandle.myUserId());
             return VUserHandle.getAppId(uid);
         }
 
@@ -815,8 +815,9 @@ class MethodProxies {
         @Override
         public Object call(Object who, Method method, Object... args) throws Throwable {
             String processName = (String) args[0];
+            int uid = toIntFlags(args[1]);
             int flags = toIntFlags(args[2]);
-            List<ProviderInfo> infos = VPackageManager.get().queryContentProviders(processName, flags, 0);
+            List<ProviderInfo> infos = VPackageManager.get().queryContentProviders(processName, uid, flags);
             if (ParceledListSliceCompat.isReturnParceledListSlice(method)) {
                 return ParceledListSliceCompat.create(infos);
             }
@@ -1166,7 +1167,8 @@ class MethodProxies {
                 return method.invoke(who, args);
             }
             int flags = toIntFlags(args[1]);
-            ActivityInfo info = VPackageManager.get().getReceiverInfo(componentName, flags, 0);
+            int userId = VUserHandle.myUserId();
+            ActivityInfo info = VPackageManager.get().getReceiverInfo(componentName, flags, userId);
             if (info == null) {
                 info = (ActivityInfo) method.invoke(who, args);
                 if (info == null || !isVisiblePackage(info.applicationInfo)) {

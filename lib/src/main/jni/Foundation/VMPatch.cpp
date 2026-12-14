@@ -397,7 +397,7 @@ replaceAudioRecordNativeCheckPermission(jobject javaMethod, jboolean isArt, int 
  * @param isArt Dalvik or Art
  * @param apiLevel Api level from Java
  */
-void hookAndroidVM(JArrayClass<jobject> javaMethods,
+bool hookAndroidVM(alias_ref<JArrayClass<jobject>::javaobject> javaMethods,
                    jstring packageName, jboolean isArt, jint apiLevel,
                    jint cameraMethodType) {
 
@@ -407,13 +407,23 @@ void hookAndroidVM(JArrayClass<jobject> javaMethods,
             NATIVE_METHOD((void *) mark, "nativeMark", "()V"),
     };
     if (env->RegisterNatives(nativeEngineClass.get(), methods, 1) < 0) {
-        return;
+        ALOGE("hookAndroidVM: RegisterNatives(nativeMark) failed.");
+        return false;
     }
     patchEnv.is_art = isArt;
     patchEnv.native_offset_found = false;
     patchEnv.cameraMethodType = cameraMethodType;
-    patchEnv.host_packageName = (char *) env->GetStringUTFChars(packageName,
-                                                                NULL);
+    if (patchEnv.host_packageName != NULL) {
+        free(patchEnv.host_packageName);
+        patchEnv.host_packageName = NULL;
+    }
+    if (packageName != NULL) {
+        const char *pkgChars = env->GetStringUTFChars(packageName, NULL);
+        if (pkgChars != NULL) {
+            patchEnv.host_packageName = strdup(pkgChars);
+            env->ReleaseStringUTFChars(packageName, pkgChars);
+        }
+    }
     patchEnv.api_level = apiLevel;
     void *soInfo = getDvmOrArtSOHandle();
     patchEnv.method_onGetCallingUid = nativeEngineClass->getStaticMethod<jint(jint)>(
@@ -455,16 +465,24 @@ void hookAndroidVM(JArrayClass<jobject> javaMethods,
         }
     }
     measureNativeOffset(isArt);
-    if (patchEnv.native_offset_found) {
-        replaceGetCallingUid(isArt);
-        replaceOpenDexFileMethod(javaMethods.getElement(OPEN_DEX).get(), isArt,
-                                 apiLevel);
-        replaceCameraNativeSetupMethod(javaMethods.getElement(CAMERA_SETUP).get(),
-                                       isArt, apiLevel);
-        replaceAudioRecordNativeCheckPermission(javaMethods.getElement(
-                AUDIO_NATIVE_CHECK_PERMISSION).get(),
-                                                isArt, apiLevel);
+    if (!patchEnv.native_offset_found) {
+        ALOGW("hookAndroidVM: ART native offset lookup failed on API %d.", apiLevel);
+        return false;
     }
+    replaceGetCallingUid(isArt);
+    size_t methodCount = javaMethods ? javaMethods->size() : 0;
+    if (methodCount > OPEN_DEX && javaMethods->getElement(OPEN_DEX).get() != NULL) {
+        replaceOpenDexFileMethod(javaMethods->getElement(OPEN_DEX).get(), isArt, apiLevel);
+    }
+    if (methodCount > CAMERA_SETUP && javaMethods->getElement(CAMERA_SETUP).get() != NULL) {
+        replaceCameraNativeSetupMethod(javaMethods->getElement(CAMERA_SETUP).get(), isArt, apiLevel);
+    }
+    if (methodCount > AUDIO_NATIVE_CHECK_PERMISSION
+            && javaMethods->getElement(AUDIO_NATIVE_CHECK_PERMISSION).get() != NULL) {
+        replaceAudioRecordNativeCheckPermission(
+                javaMethods->getElement(AUDIO_NATIVE_CHECK_PERMISSION).get(), isArt, apiLevel);
+    }
+    return true;
 }
 
 void *getDvmOrArtSOHandle() {

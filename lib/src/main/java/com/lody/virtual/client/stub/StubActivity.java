@@ -10,53 +10,70 @@ import com.lody.virtual.client.core.InvocationStubManager;
 import com.lody.virtual.client.env.VirtualRuntime;
 import com.lody.virtual.client.hook.proxies.am.HCallbackStub;
 import com.lody.virtual.client.ipc.VActivityManager;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.os.VUserHandle;
 import com.lody.virtual.remote.StubActivityRecord;
 
 /**
  * @author Lody
- *
  */
 public abstract class StubActivity extends Activity {
 
+	private static final String EXTRA_STUB_REENTRY = "_VA_|_stub_reentry_";
+
 	@Override
 	protected void onCreate(Bundle savedInstanceState) {
-		// The savedInstanceState's classLoader is not exist.
+		// The savedInstanceState's classLoader may belong to the target app and fail here.
 		super.onCreate(null);
-		finish();
-        // It seems that we have conflict with the other Android-Plugin-Framework.
 		Intent stubIntent = getIntent();
-        // Try to acquire the actually component information.
+		if (stubIntent == null) {
+			Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
+					"StubActivity started with null Intent", (String) null);
+			finish();
+			return;
+		}
+		if (stubIntent.getBooleanExtra(EXTRA_STUB_REENTRY, false)) {
+			Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
+					"Detected StubActivity re-entry loop (HCallbackStub interception did not swap target)", (String) null);
+			finish();
+			return;
+		}
 		StubActivityRecord r = new StubActivityRecord(stubIntent);
-		if (r.intent != null) {
+		if (r.intent == null || r.info == null) {
+			Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
+					"StubActivityRecord missing target intent or ActivityInfo", (String) null);
+			finish();
+			return;
+		}
+		try {
 			if (TextUtils.equals(r.info.processName, VirtualRuntime.getProcessName()) && r.userId == VUserHandle.myUserId()) {
-                // Retry to inject the HCallback to instead of the exist one.
 				InvocationStubManager.getInstance().checkEnv(HCallbackStub.class);
-				Intent intent = r.intent;
+				Intent intent = new Intent(r.intent);
+				intent.putExtra(EXTRA_STUB_REENTRY, true);
 				ClassLoader cl = null;
 				if (VClientImpl.get().getCurrentApplication() != null) {
 					cl = VClientImpl.get().getCurrentApplication().getClassLoader();
 				}
-				if (cl == null && r.info != null && r.info.applicationInfo != null) {
+				if (cl == null && r.info.applicationInfo != null) {
 					cl = VClientImpl.get().getClassLoader(r.info.applicationInfo);
 				}
 				if (cl == null) {
 					cl = getClassLoader();
 				}
 				intent.setExtrasClassLoader(cl);
-				try {
-					startActivity(intent);
-				} catch (Throwable e) {
-					e.printStackTrace();
-				}
+				startActivity(intent);
 			} else {
-                // Start the target Activity in other process.
-				try {
-					VActivityManager.get().startActivity(r.intent, r.userId);
-				} catch (Throwable e) {
-					e.printStackTrace();
+				int res = VActivityManager.get().startActivity(r.intent, r.userId);
+				if (res < 0) {
+					Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
+							"Cross-process launch from StubActivity failed with code=" + res + " for " + r.info.packageName, (String) null);
 				}
 			}
+		} catch (Throwable e) {
+			Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
+					"StubActivity forwarding failed for " + r.info.packageName, e);
+		} finally {
+			finish();
 		}
 	}
 

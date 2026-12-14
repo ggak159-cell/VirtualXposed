@@ -33,11 +33,13 @@ import com.lody.virtual.client.ipc.ServiceManagerNative;
 import com.lody.virtual.client.ipc.VActivityManager;
 import com.lody.virtual.client.ipc.VPackageManager;
 import com.lody.virtual.client.stub.VASettings;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.compat.BundleCompat;
 import com.lody.virtual.helper.ipcbus.IPCBus;
 import com.lody.virtual.helper.ipcbus.IPCSingleton;
 import com.lody.virtual.helper.ipcbus.IServerCache;
 import com.lody.virtual.helper.utils.BitmapUtils;
+import com.lody.virtual.helper.utils.VLog;
 import com.lody.virtual.os.VUserHandle;
 import com.lody.virtual.remote.InstallResult;
 import com.lody.virtual.remote.InstalledAppInfo;
@@ -48,8 +50,11 @@ import com.lody.virtual.server.interfaces.IPackageObserver;
 import com.lody.virtual.server.interfaces.IUiCallback;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import dalvik.system.DexFile;
 import mirror.android.app.ActivityThread;
@@ -456,35 +461,67 @@ public final class VirtualCore {
         return getLaunchIntent(packageName, userId) != null;
     }
 
-    public Intent getLaunchIntent(String packageName, int userId) {
-        VPackageManager pm = VPackageManager.get();
-        Intent intentToResolve = new Intent(Intent.ACTION_MAIN);
-        intentToResolve.addCategory(Intent.CATEGORY_INFO);
-        intentToResolve.setPackage(packageName);
-        List<ResolveInfo> ris = pm.queryIntentActivities(intentToResolve, intentToResolve.resolveType(context), 0, userId);
-
-        // Otherwise, try to find a main launcher activity.
-        if (ris == null || ris.size() <= 0) {
-            // reuse the intent instance
-            intentToResolve.removeCategory(Intent.CATEGORY_INFO);
-            intentToResolve.addCategory(Intent.CATEGORY_LAUNCHER);
-            intentToResolve.setPackage(packageName);
-            ris = pm.queryIntentActivities(intentToResolve, intentToResolve.resolveType(context), 0, userId);
+    public List<ResolveInfo> getLaunchActivities(String packageName, int userId) {
+        if (packageName == null) {
+            return Collections.emptyList();
         }
-        if (ris == null || ris.size() <= 0) {
-            if (context != null) {
-                try {
-                    return context.getPackageManager().getLaunchIntentForPackage(packageName);
-                } catch (Throwable ignored) {
-                }
+        VPackageManager pm = VPackageManager.get();
+        Map<ComponentName, ResolveInfo> unique = new LinkedHashMap<>();
+
+        Intent infoIntent = new Intent(Intent.ACTION_MAIN);
+        infoIntent.addCategory(Intent.CATEGORY_INFO);
+        infoIntent.setPackage(packageName);
+        collectResolveInfos(pm.queryIntentActivities(infoIntent, null, 0, userId), unique);
+
+        Intent launcherIntent = new Intent(Intent.ACTION_MAIN);
+        launcherIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+        launcherIntent.setPackage(packageName);
+        collectResolveInfos(pm.queryIntentActivities(launcherIntent, null, 0, userId), unique);
+
+        if (unique.isEmpty()) {
+            Intent mainOnlyIntent = new Intent(Intent.ACTION_MAIN);
+            mainOnlyIntent.setPackage(packageName);
+            collectResolveInfos(pm.queryIntentActivities(mainOnlyIntent, null, 0, userId), unique);
+        }
+
+        return new ArrayList<>(unique.values());
+    }
+
+    private static void collectResolveInfos(List<ResolveInfo> list, Map<ComponentName, ResolveInfo> out) {
+        if (list == null) {
+            return;
+        }
+        for (ResolveInfo ri : list) {
+            if (ri == null || ri.activityInfo == null) {
+                continue;
             }
+            ComponentName cn = new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name);
+            if (!out.containsKey(cn)) {
+                out.put(cn, ri);
+            }
+        }
+    }
+
+    public Intent buildLaunchIntent(ResolveInfo resolveInfo) {
+        if (resolveInfo == null || resolveInfo.activityInfo == null) {
             return null;
         }
-        Intent intent = new Intent(intentToResolve);
+        Intent intent = new Intent(Intent.ACTION_MAIN);
+        intent.addCategory(Intent.CATEGORY_LAUNCHER);
+        intent.setPackage(resolveInfo.activityInfo.packageName);
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        intent.setClassName(ris.get(0).activityInfo.packageName,
-                ris.get(0).activityInfo.name);
+        intent.setClassName(resolveInfo.activityInfo.packageName, resolveInfo.activityInfo.name);
         return intent;
+    }
+
+    public Intent getLaunchIntent(String packageName, int userId) {
+        List<ResolveInfo> ris = getLaunchActivities(packageName, userId);
+        if (ris.isEmpty()) {
+            Diagnostics.record(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "VirtualCore",
+                    "No virtual launcher activity found for package=" + packageName + " userId=" + userId, (String) null);
+            return null;
+        }
+        return buildLaunchIntent(ris.get(0));
     }
 
     public boolean createShortcut(int userId, String packageName, OnEmitShortcutListener listener) {
@@ -626,7 +663,7 @@ public final class VirtualCore {
             IAppManager service = getService();
             return service != null && service.uninstallPackageAsUser(pkgName, userId);
         } catch (RemoteException e) {
-            // Ignore
+            VLog.w("VirtualCore", "uninstallPackageAsUser failed for %s: %s", pkgName, e.getMessage());
         }
         return false;
     }
@@ -636,7 +673,7 @@ public final class VirtualCore {
             IAppManager service = getService();
             return service != null && service.uninstallPackage(pkgName);
         } catch (RemoteException e) {
-            // Ignore
+            VLog.w("VirtualCore", "uninstallPackage failed for %s: %s", pkgName, e.getMessage());
         }
         return false;
     }
@@ -728,9 +765,12 @@ public final class VirtualCore {
 
     public void scanApps() {
         try {
-            getService().scanApps();
+            IAppManager service = getService();
+            if (service != null) {
+                service.scanApps();
+            }
         } catch (RemoteException e) {
-            // Ignore
+            VLog.w("VirtualCore", "scanApps failed: %s", e.getMessage());
         }
     }
 

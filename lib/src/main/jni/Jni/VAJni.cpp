@@ -9,10 +9,12 @@
 
 using namespace facebook::jni;
 
-static void jni_nativeLaunchEngine(alias_ref<jclass> clazz, JArrayClass<jobject> javaMethods,
-                                   jstring packageName,
-                                   jboolean isArt, jint apiLevel, jint cameraMethodType) {
-    hookAndroidVM(javaMethods, packageName, isArt, apiLevel, cameraMethodType);
+static jboolean jni_nativeLaunchEngine(alias_ref<jclass> clazz,
+                                       alias_ref<JArrayClass<jobject>::javaobject> javaMethods,
+                                       jstring packageName,
+                                       jboolean isArt, jint apiLevel, jint cameraMethodType) {
+    return hookAndroidVM(javaMethods, packageName, isArt, apiLevel, cameraMethodType)
+           ? JNI_TRUE : JNI_FALSE;
 }
 
 

@@ -1,5 +1,7 @@
 package com.lody.virtual.server.pm.parser;
 
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ConfigurationInfo;
@@ -13,13 +15,18 @@ import android.content.pm.PermissionInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
 import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
+import android.content.res.AssetManager;
+import android.content.res.XmlResourceParser;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Parcel;
+import android.os.PatternMatcher;
 import android.text.TextUtils;
 
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.fixer.ComponentFixer;
-import com.lody.virtual.client.ipc.VPackageManager;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.collection.ArrayMap;
 import com.lody.virtual.helper.compat.PackageParserCompat;
 import com.lody.virtual.helper.utils.FileUtils;
@@ -28,12 +35,16 @@ import com.lody.virtual.os.VEnvironment;
 import com.lody.virtual.server.pm.PackageSetting;
 import com.lody.virtual.server.pm.PackageUserState;
 
+import org.xmlpull.v1.XmlPullParser;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import mirror.android.content.pm.ApplicationInfoL;
 import mirror.android.content.pm.ApplicationInfoN;
@@ -48,7 +59,10 @@ public class PackageParserEx {
 
     private static final ArrayMap<String, String[]> sSharedLibCache = new ArrayMap<>();
 
+    private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
+
     public static VPackage parsePackage(File packageFile) throws Throwable {
+        Throwable parserError = null;
         try {
             PackageParser parser = PackageParserCompat.createParser(packageFile);
             if (parser != null) {
@@ -72,9 +86,15 @@ public class PackageParserEx {
                 }
             }
         } catch (Throwable e) {
-            VLog.w(TAG, "PackageParser failed, using PackageManager archive fallback: " + e.getMessage());
+            parserError = e;
+            VLog.w(TAG, "PackageParser failed, using PackageManager archive + XML fallback: " + e.getMessage());
         }
-        return parsePackageArchiveFallback(packageFile);
+        VPackage fallback = parsePackageArchiveFallback(packageFile);
+        if (fallback == null) {
+            Diagnostics.record(Diagnostics.PACKAGE_PARSE_FAILED,
+                    "Failed to parse APK via PackageParser and archive fallback: " + packageFile, parserError);
+        }
+        return fallback;
     }
 
     private static VPackage parsePackageArchiveFallback(File packageFile) {
@@ -91,6 +111,9 @@ public class PackageParserEx {
                 | PackageManager.GET_SIGNATURES
                 | PackageManager.GET_INSTRUMENTATION
                 | PackageManager.GET_CONFIGURATIONS;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            flags |= PackageManager.GET_SIGNING_CERTIFICATES;
+        }
         PackageInfo pkgInfo = pm.getPackageArchiveInfo(packageFile.getAbsolutePath(), flags);
         if (pkgInfo == null || pkgInfo.applicationInfo == null) {
             return null;
@@ -106,7 +129,7 @@ public class PackageParserEx {
         cache.mVersionCode = pkgInfo.versionCode;
         cache.mSharedUserId = pkgInfo.sharedUserId;
         cache.mSharedUserLabel = pkgInfo.sharedUserLabel;
-        cache.mSignatures = pkgInfo.signatures;
+        cache.mSignatures = extractArchiveSignatures(pkgInfo);
         cache.activities = new ArrayList<>();
         cache.services = new ArrayList<>();
         cache.receivers = new ArrayList<>();
@@ -163,9 +186,255 @@ public class PackageParserEx {
                 cache.reqFeatures.add(fi);
             }
         }
+        populateManifestFromApk(cache, packageFile);
         addOwner(cache);
         injectXposedModuleInfo(cache);
         return cache;
+    }
+
+    private static Signature[] extractArchiveSignatures(PackageInfo pkgInfo) {
+        if (pkgInfo == null) {
+            return null;
+        }
+        if (pkgInfo.signatures != null && pkgInfo.signatures.length > 0) {
+            return pkgInfo.signatures;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && pkgInfo.signingInfo != null) {
+            SigningInfo signingInfo = pkgInfo.signingInfo;
+            Signature[] signers = signingInfo.getApkContentsSigners();
+            if (signers != null && signers.length > 0) {
+                return signers;
+            }
+            return signingInfo.getSigningCertificateHistory();
+        }
+        return null;
+    }
+
+    private static void populateManifestFromApk(VPackage cache, File packageFile) {
+        if (cache == null || packageFile == null || mirror.android.content.res.AssetManager.ctor == null) {
+            return;
+        }
+        AssetManager assets = null;
+        XmlResourceParser parser = null;
+        try {
+            assets = mirror.android.content.res.AssetManager.ctor.newInstance();
+            if (assets == null) {
+                return;
+            }
+            Integer cookie = mirror.android.content.res.AssetManager.addAssetPath != null
+                    ? mirror.android.content.res.AssetManager.addAssetPath.call(assets, packageFile.getAbsolutePath())
+                    : null;
+            if (cookie != null && cookie > 0) {
+                parser = assets.openXmlResourceParser(cookie, "AndroidManifest.xml");
+            } else {
+                parser = assets.openXmlResourceParser("AndroidManifest.xml");
+            }
+            parseManifestXml(cache, parser);
+        } catch (Throwable e) {
+            VLog.w(TAG, "Manifest XML fallback parse failed for " + packageFile + ": " + e.getMessage());
+        } finally {
+            if (parser != null) {
+                try {
+                    parser.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (assets != null) {
+                try {
+                    assets.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    static void parseManifestXml(VPackage cache, XmlPullParser parser) throws Exception {
+        if (cache == null || parser == null) {
+            return;
+        }
+        String pkgName = cache.packageName;
+        Map<String, VPackage.ActivityComponent> activityMap = new HashMap<>();
+        for (VPackage.ActivityComponent c : cache.activities) {
+            String key = ComponentFixer.fixComponentClassName(pkgName, c.className);
+            if (key != null) {
+                activityMap.put(key, c);
+            }
+        }
+        Map<String, VPackage.ActivityComponent> receiverMap = new HashMap<>();
+        for (VPackage.ActivityComponent c : cache.receivers) {
+            String key = ComponentFixer.fixComponentClassName(pkgName, c.className);
+            if (key != null) {
+                receiverMap.put(key, c);
+            }
+        }
+        Map<String, VPackage.ServiceComponent> serviceMap = new HashMap<>();
+        for (VPackage.ServiceComponent c : cache.services) {
+            String key = ComponentFixer.fixComponentClassName(pkgName, c.className);
+            if (key != null) {
+                serviceMap.put(key, c);
+            }
+        }
+        Map<String, VPackage.ProviderComponent> providerMap = new HashMap<>();
+        for (VPackage.ProviderComponent c : cache.providers) {
+            String key = ComponentFixer.fixComponentClassName(pkgName, c.className);
+            if (key != null) {
+                providerMap.put(key, c);
+            }
+        }
+
+        String currentCompTag = null;
+        String currentCompName = null;
+        String currentTargetActivity = null;
+        boolean inApplication = false;
+        IntentFilter currentFilter = null;
+        boolean currentHasDefault = false;
+
+        int eventType = parser.getEventType();
+        while (eventType != XmlPullParser.END_DOCUMENT) {
+            if (eventType == XmlPullParser.START_TAG) {
+                String tag = parser.getName();
+                if ("manifest".equals(tag)) {
+                    if (TextUtils.isEmpty(pkgName)) {
+                        pkgName = parser.getAttributeValue(null, "package");
+                        cache.packageName = pkgName;
+                    }
+                } else if ("application".equals(tag)) {
+                    inApplication = true;
+                } else if (inApplication && currentCompTag == null && "meta-data".equals(tag)) {
+                    String metaName = parser.getAttributeValue(ANDROID_NS, "name");
+                    if (!TextUtils.isEmpty(metaName)) {
+                        if (cache.mAppMetaData == null) {
+                            cache.mAppMetaData = new Bundle();
+                        }
+                        if (!cache.mAppMetaData.containsKey(metaName)) {
+                            String rawValue = parser.getAttributeValue(ANDROID_NS, "value");
+                            if (rawValue != null) {
+                                cache.mAppMetaData.putString(metaName, rawValue);
+                            }
+                        }
+                    }
+                } else if ("activity".equals(tag) || "activity-alias".equals(tag)
+                        || "service".equals(tag) || "receiver".equals(tag) || "provider".equals(tag)) {
+                    currentCompTag = tag;
+                    currentCompName = ComponentFixer.fixComponentClassName(
+                            pkgName, parser.getAttributeValue(ANDROID_NS, "name"));
+                    currentTargetActivity = "activity-alias".equals(tag)
+                            ? ComponentFixer.fixComponentClassName(
+                            pkgName, parser.getAttributeValue(ANDROID_NS, "targetActivity"))
+                            : null;
+                    if (currentTargetActivity != null && currentCompName != null) {
+                        VPackage.ActivityComponent aliasComp = activityMap.get(currentCompName);
+                        if (aliasComp != null && aliasComp.info != null && TextUtils.isEmpty(aliasComp.info.targetActivity)) {
+                            aliasComp.info.targetActivity = currentTargetActivity;
+                        }
+                    }
+                } else if ("intent-filter".equals(tag) && currentCompTag != null) {
+                    currentFilter = new IntentFilter();
+                    currentHasDefault = false;
+                    String prio = parser.getAttributeValue(ANDROID_NS, "priority");
+                    if (!TextUtils.isEmpty(prio)) {
+                        try {
+                            currentFilter.setPriority(Integer.parseInt(prio));
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                } else if (currentFilter != null) {
+                    if ("action".equals(tag)) {
+                        String action = parser.getAttributeValue(ANDROID_NS, "name");
+                        if (!TextUtils.isEmpty(action)) {
+                            currentFilter.addAction(action);
+                        }
+                    } else if ("category".equals(tag)) {
+                        String category = parser.getAttributeValue(ANDROID_NS, "name");
+                        if (!TextUtils.isEmpty(category)) {
+                            currentFilter.addCategory(category);
+                            if (Intent.CATEGORY_DEFAULT.equals(category)) {
+                                currentHasDefault = true;
+                            }
+                        }
+                    } else if ("data".equals(tag)) {
+                        String scheme = parser.getAttributeValue(ANDROID_NS, "scheme");
+                        String host = parser.getAttributeValue(ANDROID_NS, "host");
+                        String port = parser.getAttributeValue(ANDROID_NS, "port");
+                        String path = parser.getAttributeValue(ANDROID_NS, "path");
+                        String pathPrefix = parser.getAttributeValue(ANDROID_NS, "pathPrefix");
+                        String pathPattern = parser.getAttributeValue(ANDROID_NS, "pathPattern");
+                        String mimeType = parser.getAttributeValue(ANDROID_NS, "mimeType");
+                        if (!TextUtils.isEmpty(scheme)) {
+                            currentFilter.addDataScheme(scheme);
+                        }
+                        if (!TextUtils.isEmpty(host)) {
+                            currentFilter.addDataAuthority(host, !TextUtils.isEmpty(port) ? port : null);
+                        }
+                        if (!TextUtils.isEmpty(path)) {
+                            currentFilter.addDataPath(path, PatternMatcher.PATTERN_LITERAL);
+                        }
+                        if (!TextUtils.isEmpty(pathPrefix)) {
+                            currentFilter.addDataPath(pathPrefix, PatternMatcher.PATTERN_PREFIX);
+                        }
+                        if (!TextUtils.isEmpty(pathPattern)) {
+                            currentFilter.addDataPath(pathPattern, PatternMatcher.PATTERN_SIMPLE_GLOB);
+                        }
+                        if (!TextUtils.isEmpty(mimeType)) {
+                            try {
+                                currentFilter.addDataType(mimeType);
+                            } catch (IntentFilter.MalformedMimeTypeException e) {
+                                VLog.w(TAG, "Ignoring malformed mimeType '" + mimeType + "': " + e.getMessage());
+                            }
+                        }
+                    }
+                }
+            } else if (eventType == XmlPullParser.END_TAG) {
+                String tag = parser.getName();
+                if ("intent-filter".equals(tag) && currentFilter != null) {
+                    if ("activity".equals(currentCompTag) || "activity-alias".equals(currentCompTag)) {
+                        VPackage.ActivityComponent comp = currentCompName != null ? activityMap.get(currentCompName) : null;
+                        if (comp == null && currentTargetActivity != null) {
+                            comp = activityMap.get(currentTargetActivity);
+                        }
+                        if (comp != null) {
+                            if (comp.intents == null) {
+                                comp.intents = new ArrayList<>();
+                            }
+                            comp.intents.add(new VPackage.ActivityIntentInfo(currentFilter, currentHasDefault));
+                        }
+                    } else if ("receiver".equals(currentCompTag)) {
+                        VPackage.ActivityComponent comp = currentCompName != null ? receiverMap.get(currentCompName) : null;
+                        if (comp != null) {
+                            if (comp.intents == null) {
+                                comp.intents = new ArrayList<>();
+                            }
+                            comp.intents.add(new VPackage.ActivityIntentInfo(currentFilter, currentHasDefault));
+                        }
+                    } else if ("service".equals(currentCompTag)) {
+                        VPackage.ServiceComponent comp = currentCompName != null ? serviceMap.get(currentCompName) : null;
+                        if (comp != null) {
+                            if (comp.intents == null) {
+                                comp.intents = new ArrayList<>();
+                            }
+                            comp.intents.add(new VPackage.ServiceIntentInfo(currentFilter, currentHasDefault));
+                        }
+                    } else if ("provider".equals(currentCompTag)) {
+                        VPackage.ProviderComponent comp = currentCompName != null ? providerMap.get(currentCompName) : null;
+                        if (comp != null) {
+                            if (comp.intents == null) {
+                                comp.intents = new ArrayList<>();
+                            }
+                            comp.intents.add(new VPackage.ProviderIntentInfo(currentFilter, currentHasDefault));
+                        }
+                    }
+                    currentFilter = null;
+                    currentHasDefault = false;
+                } else if (tag != null && tag.equals(currentCompTag)) {
+                    currentCompTag = null;
+                    currentCompName = null;
+                    currentTargetActivity = null;
+                } else if ("application".equals(tag)) {
+                    inApplication = false;
+                }
+            }
+            eventType = parser.next();
+        }
     }
 
     public static VPackage readPackageCache(String packageName) {
@@ -341,10 +610,15 @@ public class PackageParserEx {
         }
         if (packageFile != null) {
             try {
+                int sigFlags = PackageManager.GET_SIGNATURES;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    sigFlags |= PackageManager.GET_SIGNING_CERTIFICATES;
+                }
                 PackageInfo archiveInfo = VirtualCore.get().getUnHookPackageManager()
-                        .getPackageArchiveInfo(packageFile.getAbsolutePath(), PackageManager.GET_SIGNATURES);
-                if (archiveInfo != null) {
-                    return archiveInfo.signatures;
+                        .getPackageArchiveInfo(packageFile.getAbsolutePath(), sigFlags);
+                Signature[] archiveSigs = extractArchiveSignatures(archiveInfo);
+                if (archiveSigs != null) {
+                    return archiveSigs;
                 }
             } catch (Throwable ignored) {
             }

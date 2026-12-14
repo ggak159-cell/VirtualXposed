@@ -623,23 +623,37 @@ char **build_new_env(char *const envp[]) {
             provided_ld_preload_index = i;
         }
     }
-    char ld_preload[200];
     char *so_path = getenv("V_SO_PATH");
-    if (provided_ld_preload) {
-        sprintf(ld_preload, "LD_PRELOAD=%s:%s", so_path, provided_ld_preload + 11);
-    } else {
-        sprintf(ld_preload, "LD_PRELOAD=%s", so_path);
+    char *ld_preload = NULL;
+    if (so_path != NULL && so_path[0] != '\0') {
+        if (provided_ld_preload && strlen(provided_ld_preload) > 11) {
+            size_t len = strlen("LD_PRELOAD=") + strlen(so_path) + 1 + strlen(provided_ld_preload + 11) + 1;
+            ld_preload = (char *) malloc(len);
+            if (ld_preload != NULL) {
+                snprintf(ld_preload, len, "LD_PRELOAD=%s:%s", so_path, provided_ld_preload + 11);
+            }
+        } else {
+            size_t len = strlen("LD_PRELOAD=") + strlen(so_path) + 1;
+            ld_preload = (char *) malloc(len);
+            if (ld_preload != NULL) {
+                snprintf(ld_preload, len, "LD_PRELOAD=%s", so_path);
+            }
+        }
     }
     int new_envp_count = orig_envp_count
                          + get_keep_item_count()
                          + get_forbidden_item_count()
-                         + get_replace_item_count() * 2 + 1;
+                         + get_replace_item_count() * 2 + 2;
     if (provided_ld_preload) {
         new_envp_count--;
     }
     char **new_envp = (char **) malloc(new_envp_count * sizeof(char *));
     int cur = 0;
-    new_envp[cur++] = ld_preload;
+    if (ld_preload != NULL) {
+        new_envp[cur++] = ld_preload;
+    } else if (provided_ld_preload != NULL) {
+        new_envp[cur++] = provided_ld_preload;
+    }
     for (int i = 0; i < orig_envp_count; ++i) {
         if (i != provided_ld_preload_index) {
             new_envp[cur++] = envp[i];
@@ -660,7 +674,7 @@ char **build_new_argv(char *const argv[]) {
 
     int orig_argv_count = getArrayItemCount(argv);
 
-    int new_argv_count = orig_argv_count + 2;
+    int new_argv_count = orig_argv_count + 3;
     char **new_argv = (char **) malloc(new_argv_count * sizeof(char *));
     int cur = 0;
     for (int i = 0; i < orig_argv_count; ++i) {
@@ -725,6 +739,9 @@ HOOK_DEF(int, execve, const char *pathname, char *argv[], char *const envp[]) {
         int ret = syscall(__NR_execve, redirect_path, new_argv, new_envp);
         FREE(redirect_path, pathname);
         free(new_argv);
+        if (new_envp && new_envp[0] && strncmp(new_envp[0], "LD_PRELOAD=", 11) == 0) {
+            free(new_envp[0]);
+        }
         free(new_envp);
         return ret;
     }

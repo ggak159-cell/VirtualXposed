@@ -319,6 +319,12 @@ public class MethodProxies {
                     }
                 }
             }
+            if (Build.VERSION.SDK_INT >= 31) {
+                // PendingIntent.FLAG_MUTABLE = 1 << 25, PendingIntent.FLAG_IMMUTABLE = 1 << 26
+                if ((flags & ((1 << 25) | (1 << 26))) == 0) {
+                    flags |= (1 << 26);
+                }
+            }
             if (intentsIndex + 2 < args.length && args[intentsIndex + 2] instanceof Integer) {
                 args[intentsIndex + 2] = flags;
             }
@@ -409,6 +415,13 @@ public class MethodProxies {
             IBinder resultTo = resultToIndex >= 0 ? (IBinder) args[resultToIndex] : null;
             int userId = VUserHandle.myUserId();
 
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2) {
+                MethodParameterUtils.replaceFirstAppPkg(args);
+                if (intentIndex >= 3 && args[1] instanceof String && args[2] instanceof String) {
+                    // callingPackage is args[1]; args[2] is callingFeatureId on Android 11+
+                    args[2] = null;
+                }
+            }
             if (ComponentUtils.isStubComponent(intent)) {
                 return method.invoke(who, args);
             }
@@ -1312,7 +1325,7 @@ public class MethodProxies {
                     }
                 }
             }
-            if (Build.VERSION.SDK_INT >= 34 && args.length > 0 && args[args.length - 1] instanceof Integer) {
+            if (Build.VERSION.SDK_INT >= 33 && args.length > 0 && args[args.length - 1] instanceof Integer) {
                 int flags = (Integer) args[args.length - 1];
                 // Context.RECEIVER_EXPORTED = 0x2, Context.RECEIVER_NOT_EXPORTED = 0x4
                 if ((flags & 0x6) == 0) {

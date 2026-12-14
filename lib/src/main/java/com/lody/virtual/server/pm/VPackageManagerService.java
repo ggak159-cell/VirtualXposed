@@ -416,17 +416,10 @@ public class VPackageManagerService implements IPackageManager {
     }
 
     private ResolveInfo findPreferredActivity(Intent intent, String resolvedType, int flags, List<ResolveInfo> query, int priority) {
-
-        try {
-            Class clazz = Class.forName("com.virtual.helper.VALibHelper");
-            Method method = clazz.getDeclaredMethod("findPreferredActivity", Intent.class, String.class, int.class, List.class, int.class);
-            return (ResolveInfo) method.invoke(null, intent, resolvedType, flags, query, priority);
-        } catch (Exception e) {
-            e.printStackTrace();
-            return query.get(0);
+        if (query == null || query.isEmpty()) {
+            return null;
         }
-
-//        return null;
+        return query.get(0);
     }
 
 

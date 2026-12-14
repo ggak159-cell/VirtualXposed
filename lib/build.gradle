@@ -2,7 +2,8 @@ apply plugin: 'com.android.library'
 
 android {
     namespace "com.lody.virtual"
-    compileSdk 34
+    compileSdk 36
+    ndkVersion "28.2.13676358"
 
     defaultConfig {
         minSdk 21
@@ -38,10 +39,25 @@ android {
         //IJobService need NewApi
         warning 'NewApi','OnClick'
     }
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            returnDefaultValues = true
+            all {
+                def preCachedM2 = file('/home/appuser/.m2/repository')
+                if (preCachedM2.exists() && !file("${System.getProperty('user.home')}/.m2/repository/org/robolectric/android-all-instrumented").exists()) {
+                    systemProperty 'maven.repo.local', preCachedM2.absolutePath
+                }
+            }
+        }
+    }
 }
 
 dependencies {
     api fileTree(include: ['*.jar'], dir: 'libs')
     api 'com.swift.sandhook:hooklib:4.1.7'
     api 'com.swift.sandhook:xposedcompat:4.1.7'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.16.1'
+    testImplementation 'androidx.test:core:1.6.1'
 }

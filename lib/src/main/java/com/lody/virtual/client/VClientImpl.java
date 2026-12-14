@@ -42,6 +42,7 @@ import com.lody.virtual.client.ipc.VPackageManager;
 import com.lody.virtual.client.ipc.VirtualStorageManager;
 import com.lody.virtual.sandxposed.SandXposed;
 import com.lody.virtual.client.stub.VASettings;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.compat.BuildCompat;
 import com.lody.virtual.helper.compat.StorageManagerCompat;
 import com.lody.virtual.helper.utils.VLog;
@@ -154,6 +155,21 @@ public final class VClientImpl extends IVClient.Stub {
 
     private final Map<String, ClassLoader> mClassLoaderCache = new java.util.HashMap<>();
 
+    private static void ensureApkReadOnlyForApi34(String apkPath) {
+        if (Build.VERSION.SDK_INT >= 34 && apkPath != null) {
+            try {
+                File f = new File(apkPath);
+                if (f.exists() && f.canWrite()) {
+                    if (!f.setReadOnly()) {
+                        VLog.w(TAG, "Unable to mark APK read-only on API 34+: %s", apkPath);
+                    }
+                }
+            } catch (Throwable t) {
+                VLog.w(TAG, "Failed enforcing read-only mode on %s: %s", apkPath, t.getMessage());
+            }
+        }
+    }
+
     public ClassLoader getClassLoader(ApplicationInfo appInfo) {
         if (appInfo == null) {
             return VirtualCore.get().getContext().getClassLoader();
@@ -164,23 +180,23 @@ public final class VClientImpl extends IVClient.Stub {
                 return cached;
             }
             ClassLoader cl = null;
-            // 1. Try from context if createPackageContext succeeds and has distinct classloader
-            try {
-                Context context = createPackageContext(appInfo.packageName);
-                if (context != null && context != VirtualCore.get().getContext()) {
-                    cl = context.getClassLoader();
-                }
-            } catch (Throwable ignored) {
-            }
-            // 2. Try from LoadedApk if available
-            if (cl == null && mBoundApplication != null && mBoundApplication.info != null) {
+            Context hostContext = VirtualCore.get().getContext();
+            ClassLoader hostClassLoader = hostContext != null ? hostContext.getClassLoader() : ClassLoader.getSystemClassLoader();
+            // 1. Prefer isolated LoadedApk if already resolved for this virtual package
+            if (mBoundApplication != null && mBoundApplication.info != null) {
                 try {
-                    cl = com.lody.virtual.helper.utils.Reflect.on(mBoundApplication.info).call("getClassLoader").get();
+                    Object hostLoadedApk = ContextImpl.mPackageInfo != null ? ContextImpl.mPackageInfo.get(hostContext) : null;
+                    if (mBoundApplication.info != hostLoadedApk) {
+                        ClassLoader loadedCl = com.lody.virtual.helper.utils.Reflect.on(mBoundApplication.info).call("getClassLoader").get();
+                        if (loadedCl != null && loadedCl != hostClassLoader) {
+                            cl = loadedCl;
+                        }
+                    }
                 } catch (Throwable ignored) {
                 }
             }
-            // 3. Fallback: construct PathClassLoader directly for the target APK
-            if (cl == null || cl == VirtualCore.get().getContext().getClassLoader()) {
+            // 2. Construct isolated PathClassLoader directly for the target APK
+            if (cl == null || cl == hostClassLoader) {
                 try {
                     String apkPath = appInfo.sourceDir != null ? appInfo.sourceDir : appInfo.publicSourceDir;
                     if (apkPath == null) {
@@ -190,16 +206,29 @@ public final class VClientImpl extends IVClient.Stub {
                         }
                     }
                     if (apkPath != null && new File(apkPath).exists()) {
+                        ensureApkReadOnlyForApi34(apkPath);
                         String libDir = appInfo.nativeLibraryDir;
-                        ClassLoader parent = VirtualCore.get().getContext().getClassLoader();
-                        cl = new dalvik.system.PathClassLoader(apkPath, libDir, parent);
+                        cl = new dalvik.system.PathClassLoader(apkPath, libDir, hostClassLoader);
                     }
                 } catch (Throwable t) {
-                    VLog.e(TAG, "Failed creating PathClassLoader for " + appInfo.packageName, t);
+                    Diagnostics.record(Diagnostics.CLASSLOADER_INITIALIZATION_FAILED, TAG,
+                            "Failed creating PathClassLoader for " + appInfo.packageName, t);
+                }
+            }
+            // 3. Secondary fallback for outside-installed system packages without direct APK access
+            if (cl == null && VirtualCore.get().isOutsideInstalled(appInfo.packageName)) {
+                try {
+                    Context outsideCtx = createPackageContext(appInfo.packageName);
+                    if (outsideCtx != null && outsideCtx != hostContext) {
+                        cl = outsideCtx.getClassLoader();
+                    }
+                } catch (Throwable ignored) {
                 }
             }
             if (cl == null) {
-                cl = VirtualCore.get().getContext().getClassLoader();
+                Diagnostics.record(Diagnostics.CLASSLOADER_INITIALIZATION_FAILED, TAG,
+                        "Falling back to host ClassLoader for " + appInfo.packageName, (String) null);
+                cl = hostClassLoader;
             }
             mClassLoaderCache.put(appInfo.packageName, cl);
             return cl;
@@ -301,15 +330,16 @@ public final class VClientImpl extends IVClient.Stub {
         AppBindData data = new AppBindData();
         InstalledAppInfo info = VirtualCore.get().getInstalledAppInfo(packageName, 0);
         if (info == null) {
-            new Exception("App not exist!").printStackTrace();
-            Process.killProcess(0);
-            System.exit(0);
+            Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
+                    "InstalledAppInfo not found while binding " + packageName, (String) null);
+            Process.killProcess(Process.myPid());
+            return;
         }
         data.appInfo = VPackageManager.get().getApplicationInfo(packageName, 0, getUserId(vuid));
         if (data.appInfo == null) {
-            new Exception("ApplicationInfo not found for " + packageName).printStackTrace();
+            Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
+                    "ApplicationInfo not found while binding " + packageName, (String) null);
             Process.killProcess(Process.myPid());
-            System.exit(0);
             return;
         }
         data.processName = processName;
@@ -384,24 +414,27 @@ public final class VClientImpl extends IVClient.Stub {
             }
         }
         Object boundApp = fixBoundApp(mBoundApplication);
-        mBoundApplication.info = ContextImpl.mPackageInfo.get(context);
-        if (mBoundApplication.info == null && mainThread != null) {
-            try {
-                Object compatInfo = CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO != null
-                        ? CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO.get() : null;
-                mBoundApplication.info = com.lody.virtual.helper.utils.Reflect.on(mainThread)
-                        .call("getPackageInfoNoCheck", data.appInfo, compatInfo).get();
-            } catch (Throwable ignored) {
-            }
+        Context hostContext = VirtualCore.get().getContext();
+        Object hostLoadedApk = (ContextImpl.mPackageInfo != null && hostContext != null)
+                ? ContextImpl.mPackageInfo.get(hostContext) : null;
+        Object pkgLoadedApk = (ContextImpl.mPackageInfo != null && context != null && context != hostContext)
+                ? ContextImpl.mPackageInfo.get(context) : null;
+        if (pkgLoadedApk == null && mainThread != null) {
+            pkgLoadedApk = createLoadedApkLocked(mainThread, data.appInfo);
         }
-        if (mBoundApplication.info != null) {
+        mBoundApplication.info = pkgLoadedApk;
+        if (mBoundApplication.info != null && mBoundApplication.info != hostLoadedApk) {
             try {
                 ClassLoader appCl = getClassLoader(data.appInfo);
                 com.lody.virtual.helper.utils.Reflect.on(mBoundApplication.info).set("mClassLoader", appCl);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Diagnostics.record(Diagnostics.CLASSLOADER_INITIALIZATION_FAILED, TAG,
+                        "Failed attaching ClassLoader to LoadedApk for " + packageName, t);
             }
         }
-        mirror.android.app.ActivityThread.AppBindData.info.set(boundApp, data.info);
+        if (boundApp != null && data.info != null) {
+            mirror.android.app.ActivityThread.AppBindData.info.set(boundApp, data.info);
+        }
         if (VMRuntime.setTargetSdkVersion != null && VMRuntime.getRuntime != null) {
             try {
                 VMRuntime.setTargetSdkVersion.call(VMRuntime.getRuntime.call(), data.appInfo.targetSdkVersion);
@@ -440,11 +473,11 @@ public final class VClientImpl extends IVClient.Stub {
         try {
             SandXposed.injectXposedModule(context, packageName, processName);
         } catch (Throwable e) {
-            e.printStackTrace();
+            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, TAG,
+                    "Xposed module injection failed for " + packageName, e);
         }
 
-        mInitialApplication = createInitialApplication(data.info);
-
+        mInitialApplication = createInitialApplication(data.info, context);
 
         mirror.android.app.ActivityThread.mInitialApplication.set(mainThread, mInitialApplication);
         ContextFixer.fixContext(mInitialApplication);
@@ -460,7 +493,6 @@ public final class VClientImpl extends IVClient.Stub {
         }
         VirtualCore.get().getComponentDelegate().beforeApplicationCreate(mInitialApplication);
 
-
         try {
             if (mInitialApplication != null) {
                 mInstrumentation.callApplicationOnCreate(mInitialApplication);
@@ -474,7 +506,8 @@ public final class VClientImpl extends IVClient.Stub {
                 mInitialApplication = createdApp;
             }
         } catch (Exception e) {
-            VLog.e(TAG, "callApplicationOnCreate failed for " + (mInitialApplication != null ? mInitialApplication.getClass().getName() : packageName), e);
+            Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
+                    "callApplicationOnCreate failed for " + (mInitialApplication != null ? mInitialApplication.getClass().getName() : packageName), e);
             if (mInitialApplication != null) {
                 try {
                     mInstrumentation.onException(mInitialApplication, e);
@@ -586,84 +619,90 @@ public final class VClientImpl extends IVClient.Stub {
 
     }
 
+    private Object createLoadedApkLocked(Object mainThread, ApplicationInfo appInfo) {
+        if (mainThread == null || appInfo == null) {
+            return null;
+        }
+        Object compatInfo = CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO != null
+                ? CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO.get() : null;
+        try {
+            Object loadedApk = com.lody.virtual.helper.utils.Reflect.on(mainThread)
+                    .call("getPackageInfoNoCheck", appInfo, compatInfo).get();
+            if (loadedApk != null) {
+                return loadedApk;
+            }
+        } catch (Throwable t1) {
+            try {
+                Object loadedApk = com.lody.virtual.helper.utils.Reflect.on(mainThread)
+                        .call("getPackageInfo", appInfo, compatInfo, null, false, true, false).get();
+                if (loadedApk != null) {
+                    return loadedApk;
+                }
+            } catch (Throwable t2) {
+                Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
+                        "Unable to build LoadedApk for " + appInfo.packageName, t2);
+            }
+        }
+        return null;
+    }
+
     private Context createPackageContext(String packageName) {
         Context hostContext = VirtualCore.get().getContext();
-        // 1. First attempt: standard createPackageContext with code
-        try {
-            return hostContext.createPackageContext(packageName,
-                    Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
-        } catch (Throwable e) {
-            VLog.w(TAG, "Standard createPackageContext with code failed for " + packageName + ": " + e.getMessage());
-        }
-
-        // 2. Second attempt: without CONTEXT_INCLUDE_CODE (bypasses Android 14/15 SecurityException)
-        try {
-            Context ctx = hostContext.createPackageContext(packageName, Context.CONTEXT_IGNORE_SECURITY);
-            if (ctx != null) {
-                return ctx;
+        // Skip host createPackageContext for virtual-only apps that do not exist on host PM
+        if (VirtualCore.get().isOutsideInstalled(packageName)) {
+            try {
+                Context ctx = hostContext.createPackageContext(packageName,
+                        Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
+                if (ctx != null) {
+                    return ctx;
+                }
+            } catch (Throwable e) {
+                VLog.w(TAG, "Standard createPackageContext with code failed for %s: %s", packageName, e.getMessage());
             }
-        } catch (Throwable e) {
-            VLog.w(TAG, "createPackageContext without code failed for " + packageName + ": " + e.getMessage());
-        }
-
-        try {
-            Context ctx = hostContext.createPackageContext(packageName, 0);
-            if (ctx != null) {
-                return ctx;
+            try {
+                Context ctx = hostContext.createPackageContext(packageName, Context.CONTEXT_IGNORE_SECURITY);
+                if (ctx != null) {
+                    return ctx;
+                }
+            } catch (Throwable e) {
+                VLog.w(TAG, "createPackageContext without code failed for %s: %s", packageName, e.getMessage());
             }
-        } catch (Throwable ignored) {
         }
 
-        // 3. Third attempt: Construct Context via ActivityThread and ContextImpl.createAppContext
+        // Construct isolated Context via ActivityThread.getPackageInfoNoCheck + ContextImpl.createAppContext
         try {
             Object mainThread = VirtualCore.mainThread();
-            ApplicationInfo appInfo = null;
-            if (mBoundApplication != null && mBoundApplication.appInfo != null) {
-                appInfo = mBoundApplication.appInfo;
-            } else {
-                appInfo = VPackageManager.get().getApplicationInfo(packageName, 0, VUserHandle.myUserId());
-            }
-            if (appInfo != null && mainThread != null) {
-                Object compatInfo = CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO != null
-                        ? CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO.get() : null;
-                Object loadedApk = null;
+            ApplicationInfo appInfo = (mBoundApplication != null && mBoundApplication.appInfo != null)
+                    ? mBoundApplication.appInfo
+                    : VPackageManager.get().getApplicationInfo(packageName, 0, VUserHandle.myUserId());
+            Object loadedApk = createLoadedApkLocked(mainThread, appInfo);
+            if (loadedApk != null) {
                 try {
-                    loadedApk = com.lody.virtual.helper.utils.Reflect.on(mainThread)
-                            .call("getPackageInfoNoCheck", appInfo, compatInfo).get();
-                } catch (Throwable t1) {
-                    try {
-                        loadedApk = com.lody.virtual.helper.utils.Reflect.on(mainThread)
-                                .call("getPackageInfo", appInfo, compatInfo, null, false, true, false).get();
-                    } catch (Throwable ignored) {
+                    Context ctx = com.lody.virtual.helper.utils.Reflect.on("android.app.ContextImpl")
+                            .call("createAppContext", mainThread, loadedApk)
+                            .get();
+                    if (ctx != null) {
+                        return ctx;
                     }
-                }
-                if (loadedApk != null) {
+                } catch (Throwable t2) {
                     try {
                         Context ctx = com.lody.virtual.helper.utils.Reflect.on("android.app.ContextImpl")
-                                .call("createAppContext", mainThread, loadedApk)
+                                .call("createAppContext", mainThread, loadedApk, hostContext.getOpPackageName())
                                 .get();
                         if (ctx != null) {
                             return ctx;
                         }
-                    } catch (Throwable t2) {
-                        try {
-                            Context ctx = com.lody.virtual.helper.utils.Reflect.on("android.app.ContextImpl")
-                                    .call("createAppContext", mainThread, loadedApk, hostContext.getOpPackageName())
-                                    .get();
-                            if (ctx != null) {
-                                return ctx;
-                            }
-                        } catch (Throwable ignored) {
-                        }
+                    } catch (Throwable t3) {
+                        VLog.w(TAG, "ContextImpl.createAppContext failed for %s: %s", packageName, t3.getMessage());
                     }
                 }
             }
         } catch (Throwable t) {
-            VLog.w(TAG, "Failed creating context via ActivityThread for " + packageName + ": " + t.getMessage());
+            Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
+                    "Failed creating virtual Context for " + packageName, t);
         }
 
-        // 4. Safe fallback: host context rather than throwing fatal exception
-        VLog.w(TAG, "Falling back to host context for package " + packageName);
+        VLog.w(TAG, "Using hostContext fallback cleanly for non-isolated lookups on %s", packageName);
         return hostContext;
     }
 
@@ -765,62 +804,82 @@ public final class VClientImpl extends IVClient.Stub {
 
     }
 
-    private Application createInitialApplication(Object loadedApk) {
+    private Application createInitialApplication(Object loadedApk, Context fallbackPkgContext) {
         Application app = null;
-        if (LoadedApk.makeApplication != null) {
-            app = LoadedApk.makeApplication.call(loadedApk, false, null);
-        }
-        if (app == null && LoadedApk.makeApplicationInner != null) {
-            app = LoadedApk.makeApplicationInner.call(loadedApk, false, null);
-        }
-        if (app == null && loadedApk != null) {
-            try {
-                app = com.lody.virtual.helper.utils.Reflect.on(loadedApk)
-                        .call("makeApplicationInner", false, (Instrumentation) null, false)
-                        .get();
-            } catch (Throwable ignored) {
+        if (loadedApk != null) {
+            if (LoadedApk.makeApplication != null) {
+                app = LoadedApk.makeApplication.call(loadedApk, false, null);
             }
-        }
-        if (app == null && loadedApk != null) {
-            try {
-                app = com.lody.virtual.helper.utils.Reflect.on(loadedApk)
-                        .call("makeApplication", false, (Instrumentation) null)
-                        .get();
-            } catch (Throwable ignored) {
+            if (app == null && LoadedApk.makeApplicationInner != null) {
+                app = LoadedApk.makeApplicationInner.call(loadedApk, false, null);
             }
-        }
-        if (app == null && loadedApk != null) {
-            try {
-                app = com.lody.virtual.helper.utils.Reflect.on(loadedApk).field("mApplication").get();
-            } catch (Throwable ignored) {
+            if (app == null) {
+                try {
+                    app = com.lody.virtual.helper.utils.Reflect.on(loadedApk)
+                            .call("makeApplicationInner", false, (Instrumentation) null, false)
+                            .get();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (app == null) {
+                try {
+                    app = com.lody.virtual.helper.utils.Reflect.on(loadedApk)
+                            .call("makeApplication", false, (Instrumentation) null)
+                            .get();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (app == null) {
+                try {
+                    app = com.lody.virtual.helper.utils.Reflect.on(loadedApk).field("mApplication").get();
+                } catch (Throwable ignored) {
+                }
             }
         }
         if (app == null && mBoundApplication != null && mBoundApplication.appInfo != null) {
+            Context pkgCtx = fallbackPkgContext != null
+                    ? fallbackPkgContext
+                    : createPackageContext(mBoundApplication.appInfo.packageName);
             try {
                 ClassLoader cl = getClassLoader(mBoundApplication.appInfo);
-                Context pkgCtx = createPackageContext(mBoundApplication.appInfo.packageName);
                 String appClass = mBoundApplication.appInfo.className;
                 if (appClass != null && !appClass.isEmpty()) {
                     try {
                         app = mInstrumentation.newApplication(cl, appClass, pkgCtx);
-                    } catch (Throwable ignored) {
+                    } catch (Throwable t) {
+                        Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
+                                "Failed instantiating custom Application " + appClass, t);
                     }
                 }
                 if (app == null) {
-                    app = new Application();
+                    app = Instrumentation.newApplication(Application.class, pkgCtx);
                 }
-                if (loadedApk != null) {
+            } catch (Throwable e) {
+                Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
+                        "Failed attaching fallback Application context for " + mBoundApplication.appInfo.packageName, e);
+                app = new Application();
+                if (pkgCtx != null) {
                     try {
-                        com.lody.virtual.helper.utils.Reflect.on(loadedApk).set("mApplication", app);
+                        com.lody.virtual.helper.utils.Reflect.on(app).call("attach", pkgCtx);
                     } catch (Throwable ignored) {
                     }
                 }
-            } catch (Throwable e) {
-                app = new Application();
+            }
+            if (loadedApk != null && app != null) {
+                try {
+                    com.lody.virtual.helper.utils.Reflect.on(loadedApk).set("mApplication", app);
+                } catch (Throwable ignored) {
+                }
             }
         }
         if (app == null) {
             app = new Application();
+            if (fallbackPkgContext != null) {
+                try {
+                    com.lody.virtual.helper.utils.Reflect.on(app).call("attach", fallbackPkgContext);
+                } catch (Throwable ignored) {
+                }
+            }
         }
         return app;
     }

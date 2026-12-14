@@ -53,7 +53,8 @@ import com.lody.virtual.client.hook.proxies.wifi.WifiManagerStub;
 import com.lody.virtual.client.hook.proxies.wifi_scanner.WifiScannerStub;
 import com.lody.virtual.client.hook.proxies.window.WindowManagerStub;
 import com.lody.virtual.client.interfaces.IInjector;
-import com.lody.virtual.helper.utils.OSUtils;
+import com.lody.virtual.helper.Diagnostics;
+import com.lody.virtual.helper.utils.VLog;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -72,6 +73,7 @@ import static android.os.Build.VERSION_CODES.N;
  */
 public final class InvocationStubManager {
 
+    private static final String TAG = "InvocationStubManager";
     private static InvocationStubManager sInstance = new InvocationStubManager();
     private static boolean sInit;
 
@@ -88,8 +90,14 @@ public final class InvocationStubManager {
 		for (IInjector injector : mInjectors.values()) {
 			try {
 				injector.inject();
+				if (injector.isEnvBad()) {
+					Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED,
+							injector.getClass().getSimpleName() + " verification failed (isEnvBad=true)", null);
+				}
 			} catch (Throwable e) {
-				e.printStackTrace();
+				VLog.e(TAG, "Hook inject failed for " + injector.getClass().getSimpleName() + ": " + e);
+				Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED,
+						"Hook inject failed for " + injector.getClass().getSimpleName(), e);
 			}
 		}
 		// Only virtual app client processes need Activity instrumentation hooks.
@@ -98,8 +106,14 @@ public final class InvocationStubManager {
 				AppInstrumentation instrumentation = AppInstrumentation.getDefault();
 				instrumentation.inject();
 				addInjector(instrumentation);
+				if (instrumentation.isEnvBad()) {
+					Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED,
+							"AppInstrumentation verification failed (isEnvBad=true)", null);
+				}
 			} catch (Throwable e) {
-				e.printStackTrace();
+				VLog.e(TAG, "AppInstrumentation inject failed: " + e);
+				Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED,
+						"AppInstrumentation inject failed", e);
 			}
 		}
 	}
@@ -197,7 +211,7 @@ public final class InvocationStubManager {
             if (Build.VERSION.SDK_INT >= 26) {
 				addInjector(new AutoFillManagerStub());
 			}
-			if (OSUtils.getInstance().isAndroidQ()) {
+			if (Build.VERSION.SDK_INT >= 29) {
 				addInjector(new ActivityTaskManagerStub());
 			}
 		}
@@ -217,8 +231,14 @@ public final class InvocationStubManager {
 		if (IInjector != null && IInjector.isEnvBad()) {
 			try {
 				IInjector.inject();
+				if (IInjector.isEnvBad()) {
+					Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED,
+							IInjector.getClass().getSimpleName() + " remained unhooked after checkEnv re-inject", null);
+				}
 			} catch (Throwable e) {
-				e.printStackTrace();
+				VLog.e(TAG, "checkEnv re-inject failed for " + IInjector.getClass().getSimpleName() + ": " + e);
+				Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED,
+						"checkEnv re-inject failed for " + IInjector.getClass().getSimpleName(), e);
 			}
 		}
 	}

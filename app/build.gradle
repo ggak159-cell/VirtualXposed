@@ -2,7 +2,8 @@ apply plugin: 'com.android.application'
 
 android {
     namespace "io.virtualapp"
-    compileSdk 34
+    compileSdk 36
+    ndkVersion "28.2.13676358"
 
     defaultConfig {
         applicationId "io.virtualapp.sandvxposed"
@@ -57,6 +58,18 @@ android {
         checkReleaseBuilds false
         abortOnError false
     }
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            returnDefaultValues = true
+            all {
+                def preCachedM2 = file('/home/appuser/.m2/repository')
+                if (preCachedM2.exists() && !file("${System.getProperty('user.home')}/.m2/repository/org/robolectric/android-all-instrumented").exists()) {
+                    systemProperty 'maven.repo.local', preCachedM2.absolutePath
+                }
+            }
+        }
+    }
 }
 
 dependencies {
@@ -80,4 +93,7 @@ dependencies {
     implementation 'com.jonathanfinerty.once:once:1.0.3'
     implementation 'com.flurry.android:analytics:6.9.2'
     implementation 'com.kyleduo.switchbutton:library:1.4.6'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.16.1'
+    testImplementation 'androidx.test:core:1.6.1'
 }
