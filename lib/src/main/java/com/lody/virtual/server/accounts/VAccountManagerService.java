@@ -29,11 +29,15 @@ import android.util.SparseArray;
 import android.util.Xml;
 
 import com.lody.virtual.client.core.VirtualCore;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.compat.AccountManagerCompat;
+import com.lody.virtual.helper.ipcbus.IPCBus;
+import com.lody.virtual.helper.ipcbus.ServerInterface;
 import com.lody.virtual.helper.utils.VLog;
 import com.lody.virtual.os.VBinder;
 import com.lody.virtual.os.VEnvironment;
 import com.lody.virtual.os.VUserHandle;
+import com.lody.virtual.server.ServiceCache;
 import com.lody.virtual.server.am.VActivityManagerService;
 import com.lody.virtual.server.interfaces.IAccountManager;
 import com.lody.virtual.server.pm.VPackageManagerService;
@@ -65,6 +69,8 @@ import static android.accounts.AccountManager.ERROR_CODE_BAD_ARGUMENTS;
 public class VAccountManagerService implements IAccountManager {
 
     private static final AtomicReference<VAccountManagerService> sInstance = new AtomicReference<>();
+    private static final Object sInitLock = new Object();
+    private static volatile boolean sSystemReadyCompleted = false;
     private static final long CHECK_IN_TIME = 30 * 24 * 60 * 1000L;
     private static final String TAG = VAccountManagerService.class.getSimpleName();
     private final SparseArray<List<VAccount>> accountsByUserId = new SparseArray<>();
@@ -76,13 +82,94 @@ public class VAccountManagerService implements IAccountManager {
 
 
     public static VAccountManagerService get() {
+        VAccountManagerService service = sInstance.get();
+        if (service != null && sSystemReadyCompleted) {
+            service.ensureContext();
+            return service;
+        }
+        return ensureReady();
+    }
+
+    static VAccountManagerService peekInstanceForTest() {
         return sInstance.get();
     }
 
+    static void resetForTest() {
+        synchronized (sInitLock) {
+            sInstance.set(null);
+            sSystemReadyCompleted = false;
+        }
+    }
+
+    private static VAccountManagerService ensureReady() {
+        synchronized (sInitLock) {
+            VAccountManagerService existing = sInstance.get();
+            if (existing != null && sSystemReadyCompleted) {
+                existing.ensureContext();
+                return existing;
+            }
+            if (existing != null) {
+                // Re-entrant call while systemReady() is still executing.
+                return existing;
+            }
+            Diagnostics.record(
+                    Diagnostics.APP_INSTALL_FAILED,
+                    TAG,
+                    "VAccountManagerService requested before systemReady; performing lazy auto-recovery.",
+                    (Throwable) null);
+            systemReady();
+            return sInstance.get();
+        }
+    }
+
     public static void systemReady() {
-        VAccountManagerService service = new VAccountManagerService();
-        service.readAllAccounts();
-        sInstance.set(service);
+        synchronized (sInitLock) {
+            VAccountManagerService service = sInstance.get();
+            if (service == null) {
+                service = new VAccountManagerService();
+                sInstance.set(service);
+            } else {
+                service.ensureContext();
+            }
+            try {
+                service.readAllAccounts();
+            } catch (Throwable t) {
+                Diagnostics.record(
+                        Diagnostics.APP_INSTALL_FAILED,
+                        TAG,
+                        "VAccountManagerService.readAllAccounts failed during systemReady; continuing with recovered instance.",
+                        t);
+            }
+            sSystemReadyCompleted = true;
+            registerIpcServiceSafely(service);
+        }
+    }
+
+    private static void registerIpcServiceSafely(VAccountManagerService service) {
+        if (service == null) {
+            return;
+        }
+        try {
+            if (VirtualCore.get().isServerProcess()) {
+                ServerInterface serverInterface = new ServerInterface(IAccountManager.class);
+                if (ServiceCache.getService(serverInterface.getInterfaceName()) == null) {
+                    IPCBus.register(IAccountManager.class, service);
+                }
+            }
+        } catch (Throwable t) {
+            VLog.w(TAG, "Deferred IPCBus registration for IAccountManager: " + t.getMessage());
+        }
+    }
+
+    private Context ensureContext() {
+        Context ctx = mContext;
+        if (ctx == null) {
+            ctx = VirtualCore.get().getContext();
+            if (ctx != null) {
+                mContext = ctx;
+            }
+        }
+        return ctx;
     }
 
 
@@ -893,8 +980,11 @@ public class VAccountManagerService implements IAccountManager {
     }
 
     private void sendAccountsChangedBroadcast(int userId) {
-        Intent intent = new Intent(AccountManager.LOGIN_ACCOUNTS_CHANGED_ACTION);
-        VActivityManagerService.get().sendBroadcastAsUser(intent, new VUserHandle(userId));
+        VActivityManagerService ams = VActivityManagerService.get();
+        if (ams != null) {
+            Intent intent = new Intent(AccountManager.LOGIN_ACCOUNTS_CHANGED_ACTION);
+            ams.sendBroadcastAsUser(intent, new VUserHandle(userId));
+        }
         broadcastCheckInNowIfNeed(userId);
     }
 
@@ -903,8 +993,11 @@ public class VAccountManagerService implements IAccountManager {
         if (Math.abs(time - lastAccountChangeTime) > CHECK_IN_TIME) {
             lastAccountChangeTime = time;
             saveAllAccounts();
-            Intent intent = new Intent("android.server.checkin.CHECKIN_NOW");
-            VActivityManagerService.get().sendBroadcastAsUser(intent, new VUserHandle(userId));
+            VActivityManagerService ams = VActivityManagerService.get();
+            if (ams != null) {
+                Intent intent = new Intent("android.server.checkin.CHECKIN_NOW");
+                ams.sendBroadcastAsUser(intent, new VUserHandle(userId));
+            }
         }
     }
 
@@ -941,9 +1034,26 @@ public class VAccountManagerService implements IAccountManager {
      * Read all accounts from file.
      */
     private void readAllAccounts() {
-        File accountFile = VEnvironment.getAccountConfigFile();
-        refreshAuthenticatorCache(null);
-        if (accountFile.exists()) {
+        File accountFile = null;
+        try {
+            accountFile = VEnvironment.getAccountConfigFile();
+        } catch (Throwable t) {
+            Diagnostics.record(
+                    Diagnostics.APP_INSTALL_FAILED,
+                    TAG,
+                    "Unable to resolve virtual account config file during readAllAccounts.",
+                    t);
+        }
+        try {
+            refreshAuthenticatorCache(null);
+        } catch (Throwable t) {
+            Diagnostics.record(
+                    Diagnostics.APP_INSTALL_FAILED,
+                    TAG,
+                    "refreshAuthenticatorCache failed during readAllAccounts; continuing.",
+                    t);
+        }
+        if (accountFile != null && accountFile.exists()) {
             accountsByUserId.clear();
             Parcel dest = Parcel.obtain();
             try {
@@ -962,7 +1072,10 @@ public class VAccountManagerService implements IAccountManager {
                 while (size-- > 0) {
                     VAccount account = new VAccount(dest);
                     VLog.d(TAG, "Reading account : " + account.type);
-                    AuthenticatorInfo info = cache.authenticators.get(account.type);
+                    AuthenticatorInfo info;
+                    synchronized (cache) {
+                        info = cache.authenticators.get(account.type);
+                    }
                     if (info != null) {
                         List<VAccount> accounts = accountsByUserId.get(account.userId);
                         if (accounts == null) {
@@ -978,8 +1091,13 @@ public class VAccountManagerService implements IAccountManager {
                 if (invalid) {
                     saveAllAccounts();
                 }
-            } catch (Exception e) {
-                e.printStackTrace();
+            } catch (Throwable e) {
+                Diagnostics.record(
+                        Diagnostics.APP_INSTALL_FAILED,
+                        TAG,
+                        "Failed to read saved virtual accounts; recovering with empty account list.",
+                        e);
+                accountsByUserId.clear();
             } finally {
                 dest.recycle();
             }
@@ -1001,38 +1119,85 @@ public class VAccountManagerService implements IAccountManager {
 
 
     public void refreshAuthenticatorCache(String packageName) {
-        cache.authenticators.clear();
+        VPackageManagerService pm = VPackageManagerService.get();
+        if (pm == null) {
+            Diagnostics.record(
+                    Diagnostics.APP_INSTALL_FAILED,
+                    TAG,
+                    "VPackageManagerService unavailable in refreshAuthenticatorCache; skipped.",
+                    (Throwable) null);
+            return;
+        }
         Intent intent = new Intent(AccountManager.ACTION_AUTHENTICATOR_INTENT);
         if (packageName != null) {
             intent.setPackage(packageName);
         }
-        generateServicesMap(
-                VPackageManagerService.get().queryIntentServices(intent, null, PackageManager.GET_META_DATA, 0),
-                cache.authenticators, new RegisteredServicesParser());
+        List<ResolveInfo> services = null;
+        try {
+            services = pm.queryIntentServices(intent, null, PackageManager.GET_META_DATA, 0);
+        } catch (Throwable t) {
+            Diagnostics.record(
+                    Diagnostics.APP_INSTALL_FAILED,
+                    TAG,
+                    "queryIntentServices failed while refreshing authenticator cache.",
+                    t);
+        }
+        synchronized (cache) {
+            cache.authenticators.clear();
+            generateServicesMap(services, cache.authenticators, new RegisteredServicesParser());
+        }
     }
 
     private void generateServicesMap(List<ResolveInfo> services, Map<String, AuthenticatorInfo> map,
                                      RegisteredServicesParser accountParser) {
+        if (services == null || services.isEmpty() || map == null || accountParser == null) {
+            return;
+        }
+        Context context = ensureContext();
+        if (context == null) {
+            Diagnostics.record(
+                    Diagnostics.APP_INSTALL_FAILED,
+                    TAG,
+                    "Host context unavailable while parsing authenticator services; skipping metadata scan.",
+                    (Throwable) null);
+            return;
+        }
         for (ResolveInfo info : services) {
-            XmlResourceParser parser = accountParser.getParser(mContext, info.serviceInfo,
-                    AccountManager.AUTHENTICATOR_META_DATA_NAME);
-            if (parser != null) {
-                try {
+            if (info == null || info.serviceInfo == null) {
+                continue;
+            }
+            XmlResourceParser parser = null;
+            try {
+                parser = accountParser.getParser(context, info.serviceInfo,
+                        AccountManager.AUTHENTICATOR_META_DATA_NAME);
+                if (parser != null) {
                     AttributeSet attributeSet = Xml.asAttributeSet(parser);
                     int type;
                     while ((type = parser.next()) != XmlPullParser.END_DOCUMENT && type != XmlPullParser.START_TAG) {
                         // Nothing to do
                     }
                     if (AccountManager.AUTHENTICATOR_ATTRIBUTES_NAME.equals(parser.getName())) {
+                        Resources resources = accountParser.getResources(context, info.serviceInfo.applicationInfo);
                         AuthenticatorDescription desc = parseAuthenticatorDescription(
-                                accountParser.getResources(mContext, info.serviceInfo.applicationInfo),
+                                resources,
                                 info.serviceInfo.packageName, attributeSet);
                         if (desc != null) {
                             map.put(desc.type, new AuthenticatorInfo(desc, info.serviceInfo));
                         }
                     }
-                } catch (Exception e) {
-                    e.printStackTrace();
+                }
+            } catch (Throwable e) {
+                Diagnostics.record(
+                        Diagnostics.APP_INSTALL_FAILED,
+                        TAG,
+                        "Failed parsing authenticator metadata for " + info.serviceInfo.packageName,
+                        e);
+            } finally {
+                if (parser != null) {
+                    try {
+                        parser.close();
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
         }

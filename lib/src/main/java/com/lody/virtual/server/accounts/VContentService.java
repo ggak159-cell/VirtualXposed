@@ -17,6 +17,8 @@ import android.util.AttributeSet;
 import android.util.SparseArray;
 import android.util.Xml;
 
+import com.lody.virtual.client.core.VirtualCore;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.server.pm.VAppManagerService;
 import com.lody.virtual.server.pm.VPackageManagerService;
 
@@ -50,17 +52,24 @@ public class VContentService {
     }
 
     public void refreshServiceCache(String packageName) {
+        VPackageManagerService pm = VPackageManagerService.get();
+        if (pm == null) {
+            return;
+        }
         Intent intent = new Intent("android.content.SyncAdapter");
         if (packageName != null) {
             intent.setPackage(packageName);
         }
-        generateServicesMap(
-                VPackageManagerService.get().queryIntentServices(
-                        intent, null, PackageManager.GET_META_DATA, 0
-                ),
-                mAppSyncAdapterInfos,
-                new RegisteredServicesParser()
-        );
+        List<ResolveInfo> services = null;
+        try {
+            services = pm.queryIntentServices(intent, null, PackageManager.GET_META_DATA, 0);
+        } catch (Throwable t) {
+            Diagnostics.record(Diagnostics.APP_INSTALL_FAILED, "VContentService",
+                    "queryIntentServices failed while refreshing sync adapter cache.", t);
+        }
+        synchronized (mAppSyncAdapterInfos) {
+            generateServicesMap(services, mAppSyncAdapterInfos, new RegisteredServicesParser());
+        }
     }
 
     public void syncAsUser(SyncRequest request, int userId) {
@@ -128,34 +137,64 @@ public class VContentService {
 
     }
 
+    private Context resolveContext() {
+        if (mContext == null) {
+            mContext = VirtualCore.get().getContext();
+        }
+        return mContext;
+    }
+
     private void generateServicesMap(List<ResolveInfo> services, Map<String, SyncAdapterInfo> map,
                                      RegisteredServicesParser accountParser) {
+        Context context = resolveContext();
+        if (services == null || services.isEmpty() || context == null || map == null || accountParser == null) {
+            return;
+        }
         for (ResolveInfo info : services) {
-            XmlResourceParser parser = accountParser.getParser(mContext, info.serviceInfo, "android.content.SyncAdapter");
-            if (parser != null) {
-                try {
+            if (info == null || info.serviceInfo == null) {
+                continue;
+            }
+            XmlResourceParser parser = null;
+            try {
+                parser = accountParser.getParser(context, info.serviceInfo, "android.content.SyncAdapter");
+                if (parser != null) {
                     AttributeSet attributeSet = Xml.asAttributeSet(parser);
                     int type;
                     while ((type = parser.next()) != XmlPullParser.END_DOCUMENT && type != XmlPullParser.START_TAG) {
                         // Nothing to do
                     }
                     if ("sync-adapter".equals(parser.getName())) {
-                        SyncAdapterType adapterType = parseSyncAdapterType(
-                                accountParser.getResources(mContext, info.serviceInfo.applicationInfo), attributeSet);
+                        Resources res = accountParser.getResources(context, info.serviceInfo.applicationInfo);
+                        SyncAdapterType adapterType = res != null ? parseSyncAdapterType(res, attributeSet) : null;
                         if (adapterType != null) {
                             String key = adapterType.accountType + "/" + adapterType.authority;
                             map.put(key, new SyncAdapterInfo(adapterType, info.serviceInfo));
                         }
                     }
-                } catch (Exception e) {
-                    e.printStackTrace();
+                }
+            } catch (Throwable e) {
+                Diagnostics.record(Diagnostics.APP_INSTALL_FAILED, "VContentService",
+                        "Failed parsing sync-adapter metadata for " + info.serviceInfo.packageName, e);
+            } finally {
+                if (parser != null) {
+                    try {
+                        parser.close();
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
         }
     }
 
     private SyncAdapterType parseSyncAdapterType(Resources res, AttributeSet set) {
-        TypedArray obtainAttributes = res.obtainAttributes(set, R_Hide.styleable.SyncAdapter.get());
+        if (res == null || set == null || R_Hide.styleable.SyncAdapter == null) {
+            return null;
+        }
+        int[] styleable = R_Hide.styleable.SyncAdapter.get();
+        if (styleable == null) {
+            return null;
+        }
+        TypedArray obtainAttributes = res.obtainAttributes(set, styleable);
         try {
             String contentAuthority = obtainAttributes.getString(R_Hide.styleable.SyncAdapter_contentAuthority.get());
             String accountType = obtainAttributes.getString(R_Hide.styleable.SyncAdapter_accountType.get());

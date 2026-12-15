@@ -12,6 +12,7 @@ import android.os.RemoteException;
 
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.stub.DaemonService;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.compat.BundleCompat;
 import com.lody.virtual.helper.ipcbus.IPCBus;
 import com.lody.virtual.server.accounts.VAccountManagerService;
@@ -58,30 +59,43 @@ public final class BinderProvider extends ContentProvider {
     }
 
     private synchronized void initServer(Context context) {
-        if (sServerInitialized) {
-            return;
-        }
         if (context == null) {
             context = getContext();
+        }
+        if (sServerInitialized) {
+            // Ensure late/recovered VAccountManagerService is still initialized and registered.
+            try {
+                VAccountManagerService accountService = VAccountManagerService.get();
+                if (accountService != null && ServiceCache.getService(IAccountManager.class.getName()) == null) {
+                    IPCBus.register(IAccountManager.class, accountService);
+                }
+            } catch (Throwable t) {
+                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                        "Failed ensuring VAccountManagerService on subsequent provider call.", t);
+            }
+            return;
         }
         if (!VirtualCore.get().isStartup() && context != null) {
             try {
                 VirtualCore.get().startup(context);
             } catch (Throwable e) {
-                e.printStackTrace();
+                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                        "VirtualCore.startup failed in BinderProvider.initServer.", e);
             }
         }
         try {
             VPackageManagerService.systemReady();
             IPCBus.register(IPackageManager.class, VPackageManagerService.get());
         } catch (Throwable e) {
-            e.printStackTrace();
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                    "VPackageManagerService.systemReady failed.", e);
         }
         try {
             VActivityManagerService.systemReady(context);
             IPCBus.register(IActivityManager.class, VActivityManagerService.get());
         } catch (Throwable e) {
-            e.printStackTrace();
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                    "VActivityManagerService.systemReady failed.", e);
         }
         try {
             if (VUserManagerService.get() == null) {
@@ -90,57 +104,67 @@ public final class BinderProvider extends ContentProvider {
             }
             IPCBus.register(IUserManager.class, VUserManagerService.get());
         } catch (Throwable e) {
-            e.printStackTrace();
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                    "VUserManagerService.systemReady failed.", e);
         }
         try {
             VAppManagerService.systemReady();
             IPCBus.register(IAppManager.class, VAppManagerService.get());
         } catch (Throwable e) {
-            e.printStackTrace();
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                    "VAppManagerService.systemReady failed.", e);
         }
         try {
             BroadcastSystem.attach(VActivityManagerService.get(), VAppManagerService.get());
         } catch (Throwable e) {
-            e.printStackTrace();
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                    "BroadcastSystem.attach failed.", e);
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 IPCBus.register(IJobService.class, VJobSchedulerService.get());
             }
         } catch (Throwable e) {
-            e.printStackTrace();
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                    "VJobSchedulerService registration failed.", e);
         }
         try {
             VNotificationManagerService.systemReady(context);
             IPCBus.register(INotificationManager.class, VNotificationManagerService.get());
         } catch (Throwable e) {
-            e.printStackTrace();
-        }
-        try {
-            VAppManagerService.get().scanApps();
-        } catch (Throwable e) {
-            e.printStackTrace();
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                    "VNotificationManagerService.systemReady failed.", e);
         }
         try {
             VAccountManagerService.systemReady();
             IPCBus.register(IAccountManager.class, VAccountManagerService.get());
         } catch (Throwable e) {
-            e.printStackTrace();
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                    "VAccountManagerService.systemReady failed in BinderProvider.", e);
+        }
+        try {
+            VAppManagerService.get().scanApps();
+        } catch (Throwable e) {
+            Diagnostics.record(Diagnostics.APP_INSTALL_FAILED, "BinderProvider",
+                    "VAppManagerService.scanApps failed in BinderProvider.", e);
         }
         try {
             IPCBus.register(IVirtualStorageService.class, VirtualStorageService.get());
         } catch (Throwable e) {
-            e.printStackTrace();
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                    "VirtualStorageService registration failed.", e);
         }
         try {
             IPCBus.register(IDeviceInfoManager.class, VDeviceManagerService.get());
         } catch (Throwable e) {
-            e.printStackTrace();
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                    "VDeviceManagerService registration failed.", e);
         }
         try {
             IPCBus.register(IVirtualLocationManager.class, VirtualLocationService.get());
         } catch (Throwable e) {
-            e.printStackTrace();
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                    "VirtualLocationService registration failed.", e);
         }
         sServerInitialized = true;
     }

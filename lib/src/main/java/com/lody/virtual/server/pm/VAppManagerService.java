@@ -13,6 +13,7 @@ import com.lody.virtual.client.core.InstallStrategy;
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.env.VirtualRuntime;
 import com.lody.virtual.helper.ArtDexOptimizer;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.collection.IntArray;
 import com.lody.virtual.helper.compat.NativeLibraryHelperCompat;
 import com.lody.virtual.helper.utils.ArrayUtils;
@@ -716,7 +717,7 @@ public class VAppManagerService implements IAppManager {
             }
         }
         mRemoteCallbackList.finishBroadcast();
-        VAccountManagerService.get().refreshAuthenticatorCache(null);
+        refreshAuthenticatorCacheSafely();
     }
 
     private void notifyAppUninstalled(PackageSetting setting, int userId) {
@@ -736,20 +737,49 @@ public class VAppManagerService implements IAppManager {
             }
         }
         mRemoteCallbackList.finishBroadcast();
-        VAccountManagerService.get().refreshAuthenticatorCache(null);
+        refreshAuthenticatorCacheSafely();
+    }
+
+    private void refreshAuthenticatorCacheSafely() {
+        try {
+            VAccountManagerService accountService = VAccountManagerService.get();
+            if (accountService != null) {
+                accountService.refreshAuthenticatorCache(null);
+            } else {
+                Diagnostics.record(
+                        Diagnostics.APP_INSTALL_FAILED,
+                        TAG,
+                        "VAccountManagerService unavailable during package change; skipped authenticator cache refresh.",
+                        (Throwable) null);
+            }
+        } catch (Throwable t) {
+            Diagnostics.record(
+                    Diagnostics.APP_INSTALL_FAILED,
+                    TAG,
+                    "Failed refreshing authenticator cache after package change; continuing.",
+                    t);
+        }
     }
 
 
     private void sendInstalledBroadcast(String packageName) {
+        VActivityManagerService ams = VActivityManagerService.get();
+        if (ams == null) {
+            return;
+        }
         Intent intent = new Intent(Intent.ACTION_PACKAGE_ADDED);
         intent.setData(Uri.parse("package:" + packageName));
-        VActivityManagerService.get().sendBroadcastAsUser(intent, VUserHandle.ALL);
+        ams.sendBroadcastAsUser(intent, VUserHandle.ALL);
     }
 
     private void sendUninstalledBroadcast(String packageName) {
+        VActivityManagerService ams = VActivityManagerService.get();
+        if (ams == null) {
+            return;
+        }
         Intent intent = new Intent(Intent.ACTION_PACKAGE_REMOVED);
         intent.setData(Uri.parse("package:" + packageName));
-        VActivityManagerService.get().sendBroadcastAsUser(intent, VUserHandle.ALL);
+        ams.sendBroadcastAsUser(intent, VUserHandle.ALL);
     }
 
     @Override
