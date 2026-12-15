@@ -400,9 +400,6 @@ public class MethodProxies {
 
         @Override
         public Object call(Object who, Method method, Object... args) throws Throwable {
-
-            Log.d("Q_M", "---->StartActivity 类");
-
             int intentIndex = ArrayUtils.indexOfObject(args, Intent.class, 1);
             if (intentIndex < 0) {
                 return ActivityManagerCompat.START_INTENT_NOT_RESOLVED;
@@ -474,10 +471,6 @@ public class MethodProxies {
             ActivityInfo activityInfo = VirtualCore.get().resolveActivityInfo(intent, userId);
             if (activityInfo == null) {
                 VLog.e("VActivityManager", "Unable to resolve activityInfo : " + intent);
-
-                Log.d("Q_M", "---->StartActivity who=" + who);
-                Log.d("Q_M", "---->StartActivity intent=" + intent);
-                Log.d("Q_M", "---->StartActivity resultTo=" + resultTo);
 
                 if (intent.getPackage() != null && isAppPkg(intent.getPackage())) {
                     return ActivityManagerCompat.START_INTENT_NOT_RESOLVED;
@@ -1305,21 +1298,27 @@ public class MethodProxies {
                 if (!(old instanceof IIntentReceiverProxy)) {
                     final IBinder token = old.asBinder();
                     if (token != null) {
-                        token.linkToDeath(new IBinder.DeathRecipient() {
-                            @Override
-                            public void binderDied() {
-                                token.unlinkToDeath(this, 0);
-                                mProxyIIntentReceivers.remove(token);
+                        IIntentReceiver proxyIIntentReceiver;
+                        synchronized (mProxyIIntentReceivers) {
+                            proxyIIntentReceiver = mProxyIIntentReceivers.get(token);
+                            if (proxyIIntentReceiver == null) {
+                                proxyIIntentReceiver = new IIntentReceiverProxy(old);
+                                mProxyIIntentReceivers.put(token, proxyIIntentReceiver);
+                                token.linkToDeath(new IBinder.DeathRecipient() {
+                                    @Override
+                                    public void binderDied() {
+                                        token.unlinkToDeath(this, 0);
+                                        synchronized (mProxyIIntentReceivers) {
+                                            mProxyIIntentReceivers.remove(token);
+                                        }
+                                    }
+                                }, 0);
                             }
-                        }, 0);
-                        IIntentReceiver proxyIIntentReceiver = mProxyIIntentReceivers.get(token);
-                        if (proxyIIntentReceiver == null) {
-                            proxyIIntentReceiver = new IIntentReceiverProxy(old);
-                            mProxyIIntentReceivers.put(token, proxyIIntentReceiver);
                         }
                         WeakReference mDispatcher = LoadedApk.ReceiverDispatcher.InnerReceiver.mDispatcher.get(old);
-                        if (mDispatcher != null) {
-                            LoadedApk.ReceiverDispatcher.mIIntentReceiver.set(mDispatcher.get(), proxyIIntentReceiver);
+                        Object dispatcher = mDispatcher != null ? mDispatcher.get() : null;
+                        if (dispatcher != null) {
+                            LoadedApk.ReceiverDispatcher.mIIntentReceiver.set(dispatcher, proxyIIntentReceiver);
                             args[idxReceiver] = proxyIIntentReceiver;
                         }
                     }

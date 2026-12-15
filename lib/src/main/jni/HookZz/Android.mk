@@ -32,6 +32,6 @@ LOCAL_MODULE := hookzz
 LOCAL_CFLAGS := -Wno-error -Wno-implicit-function-declaration -Wno-int-conversion -Wno-incompatible-function-pointer-types
 LOCAL_C_INCLUDES := $(ZZ_INCLUDE)
 LOCAL_EXPORT_C_INCLUDES := $(LOCAL_PATH)/include
-LOCAL_SRC_FILES := 	$(ZZ_SRC)
+LOCAL_SRC_FILES := $(patsubst $(LOCAL_PATH)/%,%,$(ZZ_SRC))
 
 include $(BUILD_STATIC_LIBRARY)

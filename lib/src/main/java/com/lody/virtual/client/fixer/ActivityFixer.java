@@ -24,6 +24,7 @@ public final class ActivityFixer {
 	private ActivityFixer() {
 	}
 
+	@android.annotation.SuppressLint("MissingPermission")
 	public static void fixActivity(Activity activity) {
 		Context baseContext = activity.getBaseContext();
 		try {
@@ -32,7 +33,14 @@ public final class ActivityFixer {
 				boolean showWallpaper = typedArray.getBoolean(R_Hide.styleable.Window_windowShowWallpaper.get(),
 						false);
 				if (showWallpaper) {
-					activity.getWindow().setBackgroundDrawable(WallpaperManager.getInstance(activity).getDrawable());
+					boolean canReadWallpaper = Build.VERSION.SDK_INT < 33
+							|| (Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager());
+					if (canReadWallpaper) {
+						Drawable wallpaper = WallpaperManager.getInstance(activity).getDrawable();
+						if (wallpaper != null) {
+							activity.getWindow().setBackgroundDrawable(wallpaper);
+						}
+					}
 				}
 				typedArray.recycle();
 			}

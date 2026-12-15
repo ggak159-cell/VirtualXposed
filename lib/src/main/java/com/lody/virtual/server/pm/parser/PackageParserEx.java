@@ -82,7 +82,12 @@ public class PackageParserEx {
                             VLog.w(TAG, "collectCertificates fallback for " + packageFile + ": " + certErr.getMessage());
                         }
                     }
-                    return buildPackageCache(p, packageFile);
+                    VPackage parsed = buildPackageCache(p, packageFile);
+                    com.lody.virtual.helper.SubsystemState.markInitialized(
+                            com.lody.virtual.helper.SubsystemState.Subsystem.PACKAGE_PARSER,
+                            "PackageParser",
+                            "Parsed " + parsed.packageName);
+                    return parsed;
                 }
             }
         } catch (Throwable e) {
@@ -91,8 +96,17 @@ public class PackageParserEx {
         }
         VPackage fallback = parsePackageArchiveFallback(packageFile);
         if (fallback == null) {
+            com.lody.virtual.helper.SubsystemState.markFailed(
+                    com.lody.virtual.helper.SubsystemState.Subsystem.PACKAGE_PARSER,
+                    "PackageParserEx",
+                    "Failed to parse APK " + packageFile);
             Diagnostics.record(Diagnostics.PACKAGE_PARSE_FAILED,
                     "Failed to parse APK via PackageParser and archive fallback: " + packageFile, parserError);
+        } else {
+            com.lody.virtual.helper.SubsystemState.markInitialized(
+                    com.lody.virtual.helper.SubsystemState.Subsystem.PACKAGE_PARSER,
+                    "PackageArchiveFallback",
+                    "Parsed " + fallback.packageName + " via archive + manifest XML fallback.");
         }
         return fallback;
     }

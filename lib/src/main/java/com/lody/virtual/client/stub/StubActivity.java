@@ -32,13 +32,14 @@ public abstract class StubActivity extends Activity {
 			finish();
 			return;
 		}
-		if (stubIntent.getBooleanExtra(EXTRA_STUB_REENTRY, false)) {
+		StubActivityRecord r = new StubActivityRecord(stubIntent);
+		if (stubIntent.getBooleanExtra(EXTRA_STUB_REENTRY, false)
+				|| (r.intent != null && r.intent.getBooleanExtra(EXTRA_STUB_REENTRY, false))) {
 			Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
 					"Detected StubActivity re-entry loop (HCallbackStub interception did not swap target)", (String) null);
 			finish();
 			return;
 		}
-		StubActivityRecord r = new StubActivityRecord(stubIntent);
 		if (r.intent == null || r.info == null) {
 			Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
 					"StubActivityRecord missing target intent or ActivityInfo", (String) null);

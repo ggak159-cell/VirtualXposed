@@ -9,6 +9,8 @@ import com.lody.virtual.client.env.VirtualRuntime;
 import com.lody.virtual.client.ipc.VActivityManager;
 import com.lody.virtual.client.natives.NativeMethods;
 import com.lody.virtual.helper.Diagnostics;
+import com.lody.virtual.helper.SubsystemState;
+import com.lody.virtual.helper.SubsystemState.Subsystem;
 import com.lody.virtual.helper.compat.BuildCompat;
 import com.lody.virtual.helper.utils.VLog;
 import com.lody.virtual.os.VUserHandle;
@@ -31,6 +33,7 @@ public class NativeEngine {
     private static Map<String, InstalledAppInfo> sDexOverrideMap;
 
     private static volatile boolean sLibraryLoaded = false;
+    private static volatile boolean sIoRedirectEnabled = false;
     private static volatile boolean sLaunchAttempted = false;
     private static volatile boolean sEngineInitialized = false;
     private static volatile boolean sHookInstalled = false;
@@ -40,10 +43,12 @@ public class NativeEngine {
         try {
             System.loadLibrary("va++");
             sLibraryLoaded = true;
+            SubsystemState.markInitialized(Subsystem.NATIVE_ENGINE, "libva++", "libva++.so loaded.");
         } catch (Throwable e) {
             sLibraryLoaded = false;
             sLastError = "Failed to load native library libva++.so: " + e.getMessage();
             VLog.e(TAG, VLog.getStackTraceString(e));
+            SubsystemState.markFailed(Subsystem.NATIVE_ENGINE, "libva++", sLastError);
             Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, e);
         }
     }
@@ -54,6 +59,10 @@ public class NativeEngine {
 
     public static boolean isLibraryLoaded() {
         return sLibraryLoaded;
+    }
+
+    public static boolean isIoRedirectEnabled() {
+        return sIoRedirectEnabled;
     }
 
     public static boolean isEngineInitialized() {
@@ -167,6 +176,8 @@ public class NativeEngine {
 
     public static void enableIORedirect() {
         if (!sLibraryLoaded) {
+            SubsystemState.markFailed(Subsystem.NATIVE_ENGINE, "libva++",
+                    "Cannot enable IO redirect because libva++.so failed to load");
             Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED,
                     "Cannot enable IO redirect because libva++.so failed to load", null);
             return;
@@ -184,9 +195,14 @@ public class NativeEngine {
                 soPath = "libva++.so";
             }
             nativeEnableIORedirect(soPath, Build.VERSION.SDK_INT, BuildCompat.getPreviewSDKInt());
+            sIoRedirectEnabled = true;
+            SubsystemState.markInitialized(Subsystem.NATIVE_ENGINE, "libva++",
+                    "IO redirection initialized on API " + Build.VERSION.SDK_INT);
         } catch (Throwable e) {
+            sIoRedirectEnabled = false;
             sLastError = "nativeEnableIORedirect failed: " + e.getMessage();
             VLog.e(TAG, VLog.getStackTraceString(e));
+            SubsystemState.markFailed(Subsystem.NATIVE_ENGINE, "libva++", sLastError);
             Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, e);
         }
     }
@@ -201,12 +217,15 @@ public class NativeEngine {
         sLaunchAttempted = true;
         if (!sLibraryLoaded) {
             sLastError = "nativeLaunchEngine aborted: libva++.so is not loaded.";
+            SubsystemState.markFailed(Subsystem.NATIVE_ENGINE, "libva++", sLastError);
             Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, null);
             return false;
         }
         if (NativeMethods.gOpenDexFileNative == null) {
             sLastError = "gOpenDexFileNative is unavailable on API " + Build.VERSION.SDK_INT + "; native VM patch skipped.";
             VLog.w(TAG, sLastError);
+            SubsystemState.markDegraded(Subsystem.NATIVE_ENGINE, "libva++",
+                    sIoRedirectEnabled ? ("IO redirect active; " + sLastError) : sLastError);
             Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, null);
             return false;
         }
@@ -225,9 +244,13 @@ public class NativeEngine {
                 sLastError = "nativeLaunchEngine did not install ART method offset patches on API "
                         + Build.VERSION.SDK_INT + " (likely opaque jmethodID or unsupported ArtMethod layout).";
                 VLog.w(TAG, sLastError);
+                SubsystemState.markDegraded(Subsystem.NATIVE_ENGINE, "libva++",
+                        sIoRedirectEnabled ? ("IO redirect active; " + sLastError) : sLastError);
                 Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, null);
             } else {
                 sLastError = null;
+                SubsystemState.markInitialized(Subsystem.NATIVE_ENGINE, "libva++",
+                        "IO redirect and native VM patch active.");
             }
             return hookOk;
         } catch (Throwable e) {
@@ -235,6 +258,7 @@ public class NativeEngine {
             sEngineInitialized = false;
             sLastError = "nativeLaunchEngine threw exception: " + e.getMessage();
             VLog.e(TAG, VLog.getStackTraceString(e));
+            SubsystemState.markDegraded(Subsystem.NATIVE_ENGINE, "libva++", sLastError);
             Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, e);
             return false;
         }

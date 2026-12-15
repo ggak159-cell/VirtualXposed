@@ -26,7 +26,7 @@ public class InstrumentationDelegate extends Instrumentation {
 	protected Instrumentation base;
 
 	public InstrumentationDelegate(Instrumentation base) {
-		this.base = base;
+		this.base = base != null ? base : new Instrumentation();
 	}
 
 	public static Application newApplication(Class<?> clazz, Context context)

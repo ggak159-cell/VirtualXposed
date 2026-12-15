@@ -121,9 +121,17 @@ public class VActivityManagerService implements IActivityManager {
         }
 
         if (packageInfo == null) {
+            com.lody.virtual.helper.SubsystemState.markFailed(
+                    com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
+                    "VActivityManagerService",
+                    "Unable to find host PackageInfo for " + context.getPackageName());
             throw new RuntimeException("Unable to found PackageInfo : " + context.getPackageName());
         }
         sService.set(this);
+        com.lody.virtual.helper.SubsystemState.markInitialized(
+                com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
+                "VActivityManagerService",
+                "Virtual process manager initialized.");
 
     }
 
@@ -840,11 +848,19 @@ public class VActivityManagerService implements IActivityManager {
         try {
             res = ProviderCall.call(authority, "_VA_|_init_process_", null, extras);
         } catch (Throwable t) {
+            com.lody.virtual.helper.SubsystemState.markFailed(
+                    com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
+                    "VActivityManagerService",
+                    "ProviderCall failed for " + info.packageName + ": " + t.getMessage());
             Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
                     "ProviderCall failed for authority=" + authority + " pkg=" + info.packageName, t);
             return null;
         }
         if (res == null) {
+            com.lody.virtual.helper.SubsystemState.markFailed(
+                    com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
+                    "VActivityManagerService",
+                    "ProviderCall returned null for " + info.packageName);
             Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
                     "ProviderCall returned null for authority=" + authority + " pkg=" + info.packageName, (String) null);
             return null;
@@ -852,10 +868,18 @@ public class VActivityManagerService implements IActivityManager {
         int pid = res.getInt("_VA_|_pid_");
         IBinder clientBinder = BundleCompat.getBinder(res, "_VA_|_client_");
         if (!attachClient(pid, clientBinder)) {
+            com.lody.virtual.helper.SubsystemState.markFailed(
+                    com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
+                    "VActivityManagerService",
+                    "attachClient failed for " + info.packageName);
             Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
                     "attachClient failed for pkg=" + info.packageName + " process=" + processName + " vpid=" + vpid, (String) null);
             return null;
         }
+        com.lody.virtual.helper.SubsystemState.markInitialized(
+                com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
+                "VActivityManagerService",
+                "Attached virtual process " + processName + " (pid=" + pid + ")");
         return app;
     }
 

@@ -12,6 +12,12 @@ public class SandHookHelper {
 
 
     public static void initHookPolicy() {
+        com.lody.virtual.sandxposed.backend.ArtHookBackend backend =
+                com.lody.virtual.sandxposed.backend.ArtHookBackendRegistry.getActiveBackend();
+        if (backend != null) {
+            backend.disableVmInline();
+            return;
+        }
         try {
             SandHook.disableVMInline();
         } catch (Throwable t) {

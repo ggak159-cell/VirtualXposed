@@ -15,3 +15,14 @@
 #-keepclassmembers class fqcn.of.javascript.interface.for.webview {
 #   public *;
 #}
+
+-keepclassmembers class com.lody.virtual.sandxposed.backend.LsplantNative {
+    private static native <methods>;
+}
+-keepclassmembers class com.lody.virtual.sandxposed.backend.LsplantXposedBridge$* {
+    public java.lang.Object callback(java.lang.Object[]);
+}
+-keepclassmembers class com.lody.virtual.sandxposed.backend.LsplantXposedBridge$ArtCompatibilityProbe {
+    public static int *(int);
+}
+

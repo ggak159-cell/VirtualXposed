@@ -65,7 +65,12 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         if (thread == null || ActivityThread.mInstrumentation == null) {
             return;
         }
-        base = ActivityThread.mInstrumentation.get(thread);
+        Instrumentation current = ActivityThread.mInstrumentation.get(thread);
+        if (current != null && !(current instanceof AppInstrumentation)) {
+            base = current;
+        } else if (base == null) {
+            base = new Instrumentation();
+        }
         ActivityThread.mInstrumentation.set(thread, this);
     }
 
@@ -99,15 +104,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         }
     }
 
-    @Override
-    public void callActivityOnCreate(Activity activity, Bundle icicle) {
-        if (icicle != null) {
-            BundleCompat.clearParcelledData(icicle);
-        }
-        if (!VirtualCore.get().isVAppProcess()) {
-            super.callActivityOnCreate(activity, icicle);
-            return;
-        }
+    private void prepareVirtualActivityCreate(Activity activity) {
         VirtualCore.get().getComponentDelegate().beforeActivityCreate(activity);
         IBinder token = mirror.android.app.Activity.mToken != null ? mirror.android.app.Activity.mToken.get(activity) : null;
         ActivityClientRecord r = VActivityManager.get().getActivityRecord(token);
@@ -116,10 +113,7 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         }
         ContextFixer.fixContext(activity);
         ActivityFixer.fixActivity(activity);
-        ActivityInfo info = null;
-        if (r != null) {
-            info = r.info;
-        }
+        ActivityInfo info = r != null ? r.info : null;
         if (info != null) {
             if (info.theme != 0) {
                 activity.setTheme(info.theme);
@@ -129,6 +123,18 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
                 activity.setRequestedOrientation(info.screenOrientation);
             }
         }
+    }
+
+    @Override
+    public void callActivityOnCreate(Activity activity, Bundle icicle) {
+        if (icicle != null) {
+            BundleCompat.clearParcelledData(icicle);
+        }
+        if (!VirtualCore.get().isVAppProcess()) {
+            super.callActivityOnCreate(activity, icicle);
+            return;
+        }
+        prepareVirtualActivityCreate(activity);
         super.callActivityOnCreate(activity, icicle);
         VirtualCore.get().getComponentDelegate().afterActivityCreate(activity);
     }
@@ -138,7 +144,13 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         if (icicle != null) {
             BundleCompat.clearParcelledData(icicle);
         }
+        if (!VirtualCore.get().isVAppProcess()) {
+            super.callActivityOnCreate(activity, icicle, persistentState);
+            return;
+        }
+        prepareVirtualActivityCreate(activity);
         super.callActivityOnCreate(activity, icicle, persistentState);
+        VirtualCore.get().getComponentDelegate().afterActivityCreate(activity);
     }
 
     @Override

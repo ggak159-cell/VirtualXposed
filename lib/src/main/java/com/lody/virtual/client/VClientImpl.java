@@ -43,6 +43,8 @@ import com.lody.virtual.client.ipc.VirtualStorageManager;
 import com.lody.virtual.sandxposed.SandXposed;
 import com.lody.virtual.client.stub.VASettings;
 import com.lody.virtual.helper.Diagnostics;
+import com.lody.virtual.helper.SubsystemState;
+import com.lody.virtual.helper.SubsystemState.Subsystem;
 import com.lody.virtual.helper.compat.BuildCompat;
 import com.lody.virtual.helper.compat.StorageManagerCompat;
 import com.lody.virtual.helper.utils.VLog;
@@ -226,9 +228,14 @@ public final class VClientImpl extends IVClient.Stub {
                 }
             }
             if (cl == null) {
+                SubsystemState.markDegraded(Subsystem.CLASS_LOADER, "HostClassLoaderFallback",
+                        "Falling back to host ClassLoader for " + appInfo.packageName);
                 Diagnostics.record(Diagnostics.CLASSLOADER_INITIALIZATION_FAILED, TAG,
                         "Falling back to host ClassLoader for " + appInfo.packageName, (String) null);
                 cl = hostClassLoader;
+            } else {
+                SubsystemState.markInitialized(Subsystem.CLASS_LOADER, cl.getClass().getSimpleName(),
+                        "Initialized ClassLoader for " + appInfo.packageName);
             }
             mClassLoaderCache.put(appInfo.packageName, cl);
             return cl;
@@ -517,6 +524,8 @@ public final class VClientImpl extends IVClient.Stub {
         }
         VActivityManager.get().appDoneExecuting();
         VirtualCore.get().getComponentDelegate().afterApplicationCreate(mInitialApplication);
+        VLog.i(TAG, "Bound %s cleanly; canLaunchStandardClonedApps=%s, xposedOperational=%s",
+                packageName, SubsystemState.canLaunchStandardClonedApps(), SubsystemState.isXposedOperational());
     }
 
     private void fixWeChatRecovery(Application app) {

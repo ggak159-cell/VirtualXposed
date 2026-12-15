@@ -67,6 +67,10 @@ public class VAppManagerService implements IAppManager {
         VAppManagerService instance = new VAppManagerService();
         instance.mUidSystem.initUidList();
         sService.set(instance);
+        com.lody.virtual.helper.SubsystemState.markInitialized(
+                com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_APP_MANAGER,
+                "VAppManagerService",
+                "Virtual app manager ready.");
     }
 
     public boolean isBooting() {
@@ -87,6 +91,16 @@ public class VAppManagerService implements IAppManager {
                 }
                 ensureGmsEnabledForAllUsersLocked();
                 PrivilegeAppOptimizer.get().performOptimizeAllApps();
+                com.lody.virtual.helper.SubsystemState.markInitialized(
+                        com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_APP_MANAGER,
+                        "VAppManagerService",
+                        "Scanned " + PackageCacheManager.PACKAGE_CACHE.size() + " virtual package(s).");
+            } catch (Throwable t) {
+                com.lody.virtual.helper.SubsystemState.markFailed(
+                        com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_APP_MANAGER,
+                        "VAppManagerService",
+                        "scanApps failed: " + t.getMessage());
+                throw t;
             } finally {
                 mBooting = false;
             }

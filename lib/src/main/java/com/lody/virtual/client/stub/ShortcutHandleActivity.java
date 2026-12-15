@@ -74,6 +74,7 @@ public class ShortcutHandleActivity extends Activity {
             try {
                 Bundle prepared = VActivityManager.get().prepareStartActivity(targetIntent, userId);
                 int result = prepared != null ? prepared.getInt("result", -1) : -1;
+                boolean movedToFront = prepared != null && prepared.getBoolean("movedToFront", false);
                 Intent stubIntent = getParcelableIntentSafe(prepared, "stubIntent");
                 if (result < 0) {
                     String err = prepared != null ? prepared.getString(Diagnostics.EXTRA_ERROR_MESSAGE) : null;
@@ -82,6 +83,10 @@ public class ShortcutHandleActivity extends Activity {
                     Toast.makeText(this, err != null ? err : "Unable to start cloned app from shortcut.", Toast.LENGTH_LONG).show();
                 } else if (stubIntent != null) {
                     startActivity(stubIntent);
+                } else if (!movedToFront) {
+                    Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "ShortcutHandleActivity",
+                            "Shortcut prepareStartActivity returned result=" + result + " without stubIntent or movedToFront", (String) null);
+                    Toast.makeText(this, "Unable to start cloned app from shortcut: missing stub target.", Toast.LENGTH_LONG).show();
                 }
             } catch (Throwable e) {
                 Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "ShortcutHandleActivity",
