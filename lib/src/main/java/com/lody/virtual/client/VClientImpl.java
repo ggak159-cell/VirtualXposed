@@ -330,24 +330,37 @@ public final class VClientImpl extends IVClient.Stub {
             } catch (Throwable ignored) {
             }
         }
-        ActivityThread.mInitialApplication.set(
-                VirtualCore.mainThread(),
-                null
-        );
+        Object initialThread = VirtualCore.mainThread();
+        if (initialThread != null && ActivityThread.mInitialApplication != null) {
+            ActivityThread.mInitialApplication.set(initialThread, null);
+        }
         AppBindData data = new AppBindData();
+        int bindUserId = getUserId(vuid);
         InstalledAppInfo info = VirtualCore.get().getInstalledAppInfo(packageName, 0);
         if (info == null) {
-            Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
-                    "InstalledAppInfo not found while binding " + packageName, (String) null);
+            String msg = "InstalledAppInfo not found while binding " + packageName;
+            Diagnostics.recordForPackage(Diagnostics.APPLICATION_BIND_FAILED, TAG,
+                    packageName, bindUserId, msg, (String) null);
+            Diagnostics.forwardLaunchDiagnosticToServer(packageName, bindUserId,
+                    Diagnostics.APPLICATION_BIND_FAILED, msg);
             Process.killProcess(Process.myPid());
             return;
         }
-        data.appInfo = VPackageManager.get().getApplicationInfo(packageName, 0, getUserId(vuid));
+        data.appInfo = VPackageManager.get().getApplicationInfo(packageName, 0, bindUserId);
         if (data.appInfo == null) {
-            Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
-                    "ApplicationInfo not found while binding " + packageName, (String) null);
+            String msg = "ApplicationInfo not found while binding " + packageName;
+            Diagnostics.recordForPackage(Diagnostics.APPLICATION_BIND_FAILED, TAG,
+                    packageName, bindUserId, msg, (String) null);
+            Diagnostics.forwardLaunchDiagnosticToServer(packageName, bindUserId,
+                    Diagnostics.APPLICATION_BIND_FAILED, msg);
             Process.killProcess(Process.myPid());
             return;
+        }
+        String earlyApkPath = info.apkPath != null ? info.apkPath
+                : (data.appInfo.sourceDir != null ? data.appInfo.sourceDir : data.appInfo.publicSourceDir);
+        ensureApkReadOnlyForApi34(earlyApkPath);
+        if (data.appInfo.sourceDir != null && !data.appInfo.sourceDir.equals(earlyApkPath)) {
+            ensureApkReadOnlyForApi34(data.appInfo.sourceDir);
         }
         data.processName = processName;
         data.providers = VPackageManager.get().queryContentProviders(processName, getVUid(), PackageManager.GET_META_DATA);
@@ -439,7 +452,7 @@ public final class VClientImpl extends IVClient.Stub {
                         "Failed attaching ClassLoader to LoadedApk for " + packageName, t);
             }
         }
-        if (boundApp != null && data.info != null) {
+        if (boundApp != null && data.info != null && ActivityThread.AppBindData.info != null) {
             mirror.android.app.ActivityThread.AppBindData.info.set(boundApp, data.info);
         }
         if (VMRuntime.setTargetSdkVersion != null && VMRuntime.getRuntime != null) {
@@ -449,7 +462,9 @@ public final class VClientImpl extends IVClient.Stub {
             }
         }
 
-        Configuration configuration = context.getResources().getConfiguration();
+        Configuration configuration = context != null
+                ? context.getResources().getConfiguration()
+                : VirtualCore.get().getContext().getResources().getConfiguration();
         try {
             Object compatInfo = CompatibilityInfo.ctor != null
                     ? CompatibilityInfo.ctor.newInstance(data.appInfo, configuration.screenLayout, configuration.smallestScreenWidthDp, false)
@@ -486,7 +501,9 @@ public final class VClientImpl extends IVClient.Stub {
 
         mInitialApplication = createInitialApplication(data.info, context);
 
-        mirror.android.app.ActivityThread.mInitialApplication.set(mainThread, mInitialApplication);
+        if (mainThread != null && mirror.android.app.ActivityThread.mInitialApplication != null) {
+            mirror.android.app.ActivityThread.mInitialApplication.set(mainThread, mInitialApplication);
+        }
         ContextFixer.fixContext(mInitialApplication);
         if (Build.VERSION.SDK_INT >= 24 && "com.tencent.mm:recovery".equals(processName)) {
             fixWeChatRecovery(mInitialApplication);
@@ -508,13 +525,16 @@ public final class VClientImpl extends IVClient.Stub {
             if (conflict) {
                 InvocationStubManager.getInstance().checkEnv(AppInstrumentation.class);
             }
-            Application createdApp = ActivityThread.mInitialApplication.get(mainThread);
+            Application createdApp = (mainThread != null && ActivityThread.mInitialApplication != null)
+                    ? ActivityThread.mInitialApplication.get(mainThread) : null;
             if (createdApp != null) {
                 mInitialApplication = createdApp;
             }
         } catch (Exception e) {
-            Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
-                    "callApplicationOnCreate failed for " + (mInitialApplication != null ? mInitialApplication.getClass().getName() : packageName), e);
+            String summary = "callApplicationOnCreate failed for " + (mInitialApplication != null ? mInitialApplication.getClass().getName() : packageName);
+            Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                    Diagnostics.APPLICATION_BIND_FAILED, TAG, packageName, bindUserId, summary, e);
+            Diagnostics.forwardLaunchDiagnosticToServer(packageName, bindUserId, rec.code, rec.toString());
             if (mInitialApplication != null) {
                 try {
                     mInstrumentation.onException(mInitialApplication, e);
@@ -717,14 +737,28 @@ public final class VClientImpl extends IVClient.Stub {
 
     private Object fixBoundApp(AppBindData data) {
         Object thread = VirtualCore.mainThread();
+        if (thread == null || mirror.android.app.ActivityThread.mBoundApplication == null) {
+            return null;
+        }
         Object boundApp = mirror.android.app.ActivityThread.mBoundApplication.get(thread);
-        mirror.android.app.ActivityThread.AppBindData.appInfo.set(boundApp, data.appInfo);
-        mirror.android.app.ActivityThread.AppBindData.processName.set(boundApp, data.processName);
-        mirror.android.app.ActivityThread.AppBindData.instrumentationName.set(
-                boundApp,
-                new ComponentName(data.appInfo.packageName, Instrumentation.class.getName())
-        );
-        ActivityThread.AppBindData.providers.set(boundApp, data.providers);
+        if (boundApp == null) {
+            return null;
+        }
+        if (mirror.android.app.ActivityThread.AppBindData.appInfo != null) {
+            mirror.android.app.ActivityThread.AppBindData.appInfo.set(boundApp, data.appInfo);
+        }
+        if (mirror.android.app.ActivityThread.AppBindData.processName != null) {
+            mirror.android.app.ActivityThread.AppBindData.processName.set(boundApp, data.processName);
+        }
+        if (mirror.android.app.ActivityThread.AppBindData.instrumentationName != null) {
+            mirror.android.app.ActivityThread.AppBindData.instrumentationName.set(
+                    boundApp,
+                    new ComponentName(data.appInfo.packageName, Instrumentation.class.getName())
+            );
+        }
+        if (ActivityThread.AppBindData.providers != null) {
+            ActivityThread.AppBindData.providers.set(boundApp, data.providers);
+        }
         return boundApp;
     }
 
@@ -775,7 +809,14 @@ public final class VClientImpl extends IVClient.Stub {
 
     private void fixInstalledProviders() {
         clearSettingProvider();
-        Map clientMap = ActivityThread.mProviderMap.get(VirtualCore.mainThread());
+        Object thread = VirtualCore.mainThread();
+        if (thread == null || ActivityThread.mProviderMap == null) {
+            return;
+        }
+        Map clientMap = ActivityThread.mProviderMap.get(thread);
+        if (clientMap == null) {
+            return;
+        }
         for (Object clientRecord : clientMap.values()) {
             if (BuildCompat.isOreo()) {
                 IInterface provider = ActivityThread.ProviderClientRecordJB.mProvider.get(clientRecord);

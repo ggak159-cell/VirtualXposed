@@ -5,18 +5,14 @@
 #include <stdlib.h>
 #include <fcntl.h>
 #include <fb/include/fb/ALog.h>
-#if defined(__aarch64__)
 extern "C" {
-#include <HookZz/include/hookzz.h>
+#include <dobby.h>
 }
 static inline void MSHookFunction(void *symbol, void *replace, void **result) {
     if (symbol != NULL) {
-        ZzHookReplace((zpointer) symbol, (zpointer) replace, (zpointer *) result);
+        DobbyHook(symbol, (dobby_dummy_func_t) replace, (dobby_dummy_func_t *) result);
     }
 }
-#else
-#include <Substrate/CydiaSubstrate.h>
-#endif
 
 #include "IOUniformer.h"
 #include "SandboxFs.h"

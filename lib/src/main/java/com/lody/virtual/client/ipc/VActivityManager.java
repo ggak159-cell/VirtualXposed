@@ -519,4 +519,25 @@ public class VActivityManager {
             VirtualRuntime.crash(e);
         }
     }
+
+    public void reportLaunchDiagnostic(String packageName, int userId, String code, String message) {
+        try {
+            IActivityManager service = getService();
+            if (service != null) {
+                service.reportLaunchDiagnostic(packageName, userId, code, message);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public Bundle getLastLaunchDiagnostic(String packageName, int userId) {
+        try {
+            IActivityManager service = getService();
+            if (service != null) {
+                return service.getLastLaunchDiagnostic(packageName, userId);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
 }

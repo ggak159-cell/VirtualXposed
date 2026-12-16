@@ -58,11 +58,20 @@ public final class BinderProvider extends ContentProvider {
         return true;
     }
 
+    private enum InitState {
+        NOT_INITIALIZED,
+        INITIALIZING,
+        INITIALIZED,
+        FAILED
+    }
+
+    private static InitState sInitState = InitState.NOT_INITIALIZED;
+
     private synchronized void initServer(Context context) {
         if (context == null) {
             context = getContext();
         }
-        if (sServerInitialized) {
+        if (sInitState == InitState.INITIALIZED) {
             // Ensure late/recovered VAccountManagerService is still initialized and registered.
             try {
                 VAccountManagerService accountService = VAccountManagerService.get();
@@ -75,6 +84,11 @@ public final class BinderProvider extends ContentProvider {
             }
             return;
         }
+        if (sInitState == InitState.INITIALIZING) {
+            return;
+        }
+        sInitState = InitState.INITIALIZING;
+
         if (!VirtualCore.get().isStartup() && context != null) {
             try {
                 VirtualCore.get().startup(context);
@@ -83,37 +97,71 @@ public final class BinderProvider extends ContentProvider {
                         "VirtualCore.startup failed in BinderProvider.initServer.", e);
             }
         }
+
+        // 1. Critical Dependency: VPackageManagerService
         try {
             VPackageManagerService.systemReady();
-            IPCBus.register(IPackageManager.class, VPackageManagerService.get());
+            IPackageManager pm = VPackageManagerService.get();
+            if (pm == null) {
+                throw new IllegalStateException("VPackageManagerService instance is null after systemReady()");
+            }
+            IPCBus.register(IPackageManager.class, pm);
         } catch (Throwable e) {
+            sInitState = InitState.FAILED;
             Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
-                    "VPackageManagerService.systemReady failed.", e);
+                    "CRITICAL: VPackageManagerService initialization failed. Stopping server boot.", e);
+            return;
         }
+
+        // 2. Critical Dependency: VActivityManagerService
         try {
             VActivityManagerService.systemReady(context);
-            IPCBus.register(IActivityManager.class, VActivityManagerService.get());
+            IActivityManager am = VActivityManagerService.get();
+            if (am == null) {
+                throw new IllegalStateException("VActivityManagerService instance is null after systemReady()");
+            }
+            IPCBus.register(IActivityManager.class, am);
         } catch (Throwable e) {
+            sInitState = InitState.FAILED;
             Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
-                    "VActivityManagerService.systemReady failed.", e);
+                    "CRITICAL: VActivityManagerService initialization failed. Stopping server boot.", e);
+            return;
         }
+
+        // 3. Critical Dependency: VUserManagerService
         try {
             if (VUserManagerService.get() == null) {
                 VUserManagerService.systemReady(context != null ? context : VirtualCore.get().getContext(),
                         VPackageManagerService.get());
             }
-            IPCBus.register(IUserManager.class, VUserManagerService.get());
+            IUserManager um = VUserManagerService.get();
+            if (um == null) {
+                throw new IllegalStateException("VUserManagerService instance is null after systemReady()");
+            }
+            IPCBus.register(IUserManager.class, um);
         } catch (Throwable e) {
+            sInitState = InitState.FAILED;
             Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
-                    "VUserManagerService.systemReady failed.", e);
+                    "CRITICAL: VUserManagerService initialization failed. Stopping server boot.", e);
+            return;
         }
+
+        // 4. Critical Dependency: VAppManagerService
         try {
             VAppManagerService.systemReady();
-            IPCBus.register(IAppManager.class, VAppManagerService.get());
+            IAppManager appMgr = VAppManagerService.get();
+            if (appMgr == null) {
+                throw new IllegalStateException("VAppManagerService instance is null after systemReady()");
+            }
+            IPCBus.register(IAppManager.class, appMgr);
         } catch (Throwable e) {
+            sInitState = InitState.FAILED;
             Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
-                    "VAppManagerService.systemReady failed.", e);
+                    "CRITICAL: VAppManagerService initialization failed. Stopping server boot.", e);
+            return;
         }
+
+        // Non-critical / optional subsystem registrations
         try {
             BroadcastSystem.attach(VActivityManagerService.get(), VAppManagerService.get());
         } catch (Throwable e) {
@@ -143,7 +191,10 @@ public final class BinderProvider extends ContentProvider {
                     "VAccountManagerService.systemReady failed in BinderProvider.", e);
         }
         try {
-            VAppManagerService.get().scanApps();
+            VAppManagerService appMgr = VAppManagerService.get();
+            if (appMgr != null) {
+                appMgr.scanApps();
+            }
         } catch (Throwable e) {
             Diagnostics.record(Diagnostics.APP_INSTALL_FAILED, "BinderProvider",
                     "VAppManagerService.scanApps failed in BinderProvider.", e);
@@ -166,6 +217,7 @@ public final class BinderProvider extends ContentProvider {
             Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
                     "VirtualLocationService registration failed.", e);
         }
+        sInitState = InitState.INITIALIZED;
         sServerInitialized = true;
     }
 

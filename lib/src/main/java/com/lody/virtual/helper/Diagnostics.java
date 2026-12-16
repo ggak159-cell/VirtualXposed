@@ -1,8 +1,13 @@
 package com.lody.virtual.helper;
 
+import android.content.Intent;
 import android.os.Bundle;
+import android.os.IBinder;
 
+import com.lody.virtual.client.ipc.VActivityManager;
+import com.lody.virtual.helper.compat.BundleCompat;
 import com.lody.virtual.helper.utils.VLog;
+import com.lody.virtual.server.interfaces.IUiCallback;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -31,19 +36,31 @@ public final class Diagnostics {
     // Bundle transport keys shared between server & client launch pipeline
     public static final String EXTRA_ERROR_CODE = "_VA_|_error_code_";
     public static final String EXTRA_ERROR_MESSAGE = "_VA_|_error_message_";
+    public static final String EXTRA_PACKAGE_NAME = "_VA_|_error_package_";
+    public static final String EXTRA_USER_ID = "_VA_|_error_user_id_";
+    public static final String EXTRA_TIMESTAMP_MS = "_VA_|_error_timestamp_";
 
     public static final class DiagnosticRecord {
         public final String code;
         public final String component;
         public final String summary;
         public final String detail;
+        public final String packageName;
+        public final int userId;
         public final long timestampMs;
 
         public DiagnosticRecord(String code, String component, String summary, String detail, long timestampMs) {
+            this(code, component, summary, detail, null, -1, timestampMs);
+        }
+
+        public DiagnosticRecord(String code, String component, String summary, String detail,
+                                String packageName, int userId, long timestampMs) {
             this.code = code;
             this.component = component;
             this.summary = summary;
             this.detail = detail;
+            this.packageName = packageName;
+            this.userId = userId;
             this.timestampMs = timestampMs;
         }
 
@@ -68,14 +85,77 @@ public final class Diagnostics {
     }
 
     public static DiagnosticRecord record(String code, String component, String summary, Throwable error) {
-        String detail = error != null
-                ? (error.getClass().getSimpleName() + (error.getMessage() != null ? ": " + error.getMessage() : ""))
-                : null;
-        return record(code, component, summary, detail, error);
+        return recordForPackage(code, component, null, -1, summary, error);
     }
 
     public static DiagnosticRecord record(String code, String component, String summary, String detail) {
-        return record(code, component, summary, detail, null);
+        return recordForPackage(code, component, null, -1, summary, detail);
+    }
+
+    public static DiagnosticRecord recordForPackage(String code, String component, String packageName, int userId,
+                                                    String summary, Throwable error) {
+        String detail = formatThrowable(error);
+        return recordInternal(code, component, packageName, userId, summary, detail, error);
+    }
+
+    public static DiagnosticRecord recordForPackage(String code, String component, String packageName, int userId,
+                                                    String summary, String detail) {
+        return recordInternal(code, component, packageName, userId, summary, detail, null);
+    }
+
+    /**
+     * Records a package-scoped launch failure locally, notifies any attached UI callback binder,
+     * and forwards the diagnostic to the virtual server process (:x) when reachable.
+     */
+    public static DiagnosticRecord reportLaunchFailure(Intent targetIntent, String packageName, int userId,
+                                                       String code, String component, String summary, Throwable error) {
+        DiagnosticRecord rec = recordForPackage(code, component, packageName, userId, summary, error);
+        String formatted = rec.toString();
+        notifyUiCallbackFailed(targetIntent, packageName, userId, rec.code, formatted);
+        forwardLaunchDiagnosticToServer(packageName, userId, rec.code, formatted);
+        return rec;
+    }
+
+    public static DiagnosticRecord reportLaunchFailure(Intent targetIntent, String packageName, int userId,
+                                                       String code, String component, String summary, String detail) {
+        DiagnosticRecord rec = recordForPackage(code, component, packageName, userId, summary, detail);
+        String formatted = rec.toString();
+        notifyUiCallbackFailed(targetIntent, packageName, userId, rec.code, formatted);
+        forwardLaunchDiagnosticToServer(packageName, userId, rec.code, formatted);
+        return rec;
+    }
+
+    public static void notifyUiCallbackFailed(Intent targetIntent, String packageName, int userId,
+                                              String code, String detail) {
+        if (targetIntent == null) {
+            return;
+        }
+        try {
+            Bundle bundle = targetIntent.getBundleExtra("_VA_|_sender_");
+            if (bundle == null) {
+                return;
+            }
+            IBinder callbackToken = BundleCompat.getBinder(bundle, "_VA_|_ui_callback_");
+            IUiCallback callback = callbackToken != null ? IUiCallback.Stub.asInterface(callbackToken) : null;
+            if (callback != null) {
+                callback.onAppLaunchFailed(packageName, userId, code, detail);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void forwardLaunchDiagnosticToServer(String packageName, int userId, String code, String message) {
+        try {
+            VActivityManager.get().reportLaunchDiagnostic(packageName, userId, code, message);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String formatThrowable(Throwable error) {
+        if (error == null) {
+            return null;
+        }
+        return error.getClass().getSimpleName() + (error.getMessage() != null ? ": " + error.getMessage() : "");
     }
 
     private static String inferCallerComponent() {
@@ -96,7 +176,8 @@ public final class Diagnostics {
         return "VirtualEngine";
     }
 
-    private static DiagnosticRecord record(String code, String component, String summary, String detail, Throwable error) {
+    private static DiagnosticRecord recordInternal(String code, String component, String packageName, int userId,
+                                                   String summary, String detail, Throwable error) {
         String safeCode = code != null ? code : "UNKNOWN_ERROR";
         String safeComponent = component != null ? component : "UnknownComponent";
         String safeSummary = summary != null ? summary : "";
@@ -105,6 +186,8 @@ public final class Diagnostics {
                 safeComponent,
                 safeSummary,
                 detail,
+                packageName,
+                userId,
                 System.currentTimeMillis()
         );
         synchronized (sRecords) {
@@ -159,6 +242,37 @@ public final class Diagnostics {
             for (int i = sRecords.size() - 1; i >= 0; i--) {
                 DiagnosticRecord rec = sRecords.get(i);
                 if (code.equals(rec.code)) {
+                    return rec;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Returns the most recent diagnostic relevant to {@code packageName}.
+     * Records explicitly scoped to a different package are never returned.
+     */
+    public static DiagnosticRecord getLastErrorForPackage(String packageName) {
+        if (packageName == null || packageName.isEmpty()) {
+            return getLastError();
+        }
+        synchronized (sRecords) {
+            for (int i = sRecords.size() - 1; i >= 0; i--) {
+                DiagnosticRecord rec = sRecords.get(i);
+                if (packageName.equals(rec.packageName)) {
+                    return rec;
+                }
+            }
+            for (int i = sRecords.size() - 1; i >= 0; i--) {
+                DiagnosticRecord rec = sRecords.get(i);
+                if (rec.packageName == null && rec.summary != null && rec.summary.contains(packageName)) {
+                    return rec;
+                }
+            }
+            for (int i = sRecords.size() - 1; i >= 0; i--) {
+                DiagnosticRecord rec = sRecords.get(i);
+                if (rec.packageName == null) {
                     return rec;
                 }
             }

@@ -48,6 +48,7 @@ public class LoadingActivity extends VActivity {
     private volatile boolean mDialogShown;
     private String mPackageName;
     private int mUserId;
+    private Runnable mTimeoutRunnable;
 
     public static void launch(Context context, String packageName, int userId) {
         if (context == null) {
@@ -59,7 +60,8 @@ public class LoadingActivity extends VActivity {
             String detail = installed == null
                     ? ("Package " + packageName + " is not installed in the virtual environment.")
                     : ("No launchable ACTION_MAIN activity was resolved in the virtual PackageManager for " + packageName + ".");
-            Diagnostics.record(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "LoadingActivity", detail, (String) null);
+            Diagnostics.recordForPackage(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "LoadingActivity",
+                    packageName, userId, detail, (String) null);
             showLaunchFailureBeforeActivity(context, packageName, userId, Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, detail);
             return;
         }
@@ -101,7 +103,8 @@ public class LoadingActivity extends VActivity {
         Intent intent = VirtualCore.get().buildLaunchIntent(launchActivities.get(0));
         if (intent == null) {
             String detail = "Resolved launcher info produced a null launch Intent for " + packageName;
-            Diagnostics.record(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "LoadingActivity", detail, (String) null);
+            Diagnostics.recordForPackage(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "LoadingActivity",
+                    packageName, userId, detail, (String) null);
             showLaunchFailureBeforeActivity(context, packageName, userId, Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, detail);
             return;
         }
@@ -227,31 +230,45 @@ public class LoadingActivity extends VActivity {
         Intent intent = getParcelableFromIntentSafe(getIntent(), KEY_INTENT, Intent.class);
         if (intent == null) {
             String detail = "LoadingActivity received a null target intent.";
-            Diagnostics.record(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "LoadingActivity", detail, (String) null);
+            Diagnostics.recordForPackage(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "LoadingActivity",
+                    mPackageName, mUserId, detail, (String) null);
             showDetailedErrorDialog(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, detail);
             return;
         }
 
         VirtualCore.get().setUiCallback(intent, mUiCallback);
 
-        VUiKit.postDelayed(LAUNCH_TIMEOUT_MS, () -> {
-            if (!mOpened && !mDialogShown && !isFinishing()) {
-                Diagnostics.DiagnosticRecord last = Diagnostics.getLastError();
-                String lastText = last != null ? last.toString() : "No diagnostic error recorded before timeout.";
-                String timeoutMsg = getString(R.string.open_app_timeout_detail, displayName, lastText);
-                String code = last != null ? last.code : Diagnostics.VIRTUAL_PROCESS_START_FAILED;
-                showDetailedErrorDialog(code, timeoutMsg);
-            }
-        });
-
         final int launchUserId = mUserId;
         final String launchPkg = mPackageName;
+        mTimeoutRunnable = () -> {
+            if (mOpened || mDialogShown || isFinishing()) {
+                return;
+            }
+            VUiKit.defer().when(() -> resolveLaunchFailureInfo(launchPkg, launchUserId))
+                    .done(info -> {
+                        if (!mOpened && !mDialogShown && !isFinishing()) {
+                            String timeoutMsg = getString(R.string.open_app_timeout_detail, displayName, info.detail);
+                            showDetailedErrorDialog(info.code, timeoutMsg);
+                        }
+                    })
+                    .fail(err -> {
+                        if (!mOpened && !mDialogShown && !isFinishing()) {
+                            Diagnostics.DiagnosticRecord local = Diagnostics.getLastErrorForPackage(launchPkg);
+                            String code = local != null ? local.code : Diagnostics.VIRTUAL_PROCESS_START_FAILED;
+                            String text = local != null ? local.toString() : "No diagnostic error recorded before timeout.";
+                            showDetailedErrorDialog(code, getString(R.string.open_app_timeout_detail, displayName, text));
+                        }
+                    });
+        };
+        VUiKit.postDelayed(LAUNCH_TIMEOUT_MS, mTimeoutRunnable);
+
         VUiKit.defer().when(() -> {
             if (appModel != null && !appModel.fastOpen) {
                 try {
                     VirtualCore.get().preOpt(appModel.packageName);
                 } catch (Throwable e) {
-                    Diagnostics.record(Diagnostics.CLASSLOADER_INITIALIZATION_FAILED, "LoadingActivity",
+                    Diagnostics.recordForPackage(Diagnostics.CLASSLOADER_INITIALIZATION_FAILED, "LoadingActivity",
+                            appModel.packageName, launchUserId,
                             "preOpt warning for " + appModel.packageName, e);
                 }
             }
@@ -310,12 +327,54 @@ public class LoadingActivity extends VActivity {
         });
     }
 
+    private static final class LaunchFailureInfo {
+        final String code;
+        final String detail;
+
+        LaunchFailureInfo(String code, String detail) {
+            this.code = code;
+            this.detail = detail;
+        }
+    }
+
+    private LaunchFailureInfo resolveLaunchFailureInfo(String pkg, int userId) {
+        try {
+            Bundle remote = VActivityManager.get().getLastLaunchDiagnostic(pkg, userId);
+            if (remote != null) {
+                String remoteCode = remote.getString(Diagnostics.EXTRA_ERROR_CODE);
+                String remoteMsg = remote.getString(Diagnostics.EXTRA_ERROR_MESSAGE);
+                if (!TextUtils.isEmpty(remoteMsg)) {
+                    return new LaunchFailureInfo(
+                            !TextUtils.isEmpty(remoteCode) ? remoteCode : Diagnostics.VIRTUAL_PROCESS_START_FAILED,
+                            remoteMsg
+                    );
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        Diagnostics.DiagnosticRecord local = Diagnostics.getLastErrorForPackage(pkg);
+        if (local != null) {
+            return new LaunchFailureInfo(local.code, local.toString());
+        }
+        return new LaunchFailureInfo(
+                Diagnostics.VIRTUAL_PROCESS_START_FAILED,
+                "No diagnostic error recorded before timeout."
+        );
+    }
+
     private String buildDiagnosticSummary(String code, String fallback) {
-        Diagnostics.DiagnosticRecord rec = Diagnostics.getLastError(code);
+        Diagnostics.DiagnosticRecord rec = Diagnostics.getLastErrorForPackage(mPackageName);
         if (rec == null) {
-            rec = Diagnostics.getLastError();
+            rec = Diagnostics.getLastError(code);
         }
         return rec != null ? rec.toString() : fallback;
+    }
+
+    private void cancelTimeout() {
+        if (mTimeoutRunnable != null) {
+            VUiKit.removeCallbacks(mTimeoutRunnable);
+            mTimeoutRunnable = null;
+        }
     }
 
     private void showDetailedErrorDialog(String code, String detail) {
@@ -325,6 +384,7 @@ public class LoadingActivity extends VActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && isDestroyed()) {
             return;
         }
+        cancelTimeout();
         mDialogShown = true;
         if (loadingView != null) {
             loadingView.stopAnim();
@@ -346,9 +406,20 @@ public class LoadingActivity extends VActivity {
         @Override
         public void onAppOpened(String packageName, int userId) throws RemoteException {
             mOpened = true;
+            cancelTimeout();
             runOnUiThread(() -> {
+                cancelTimeout();
                 if (!isFinishing() && !mDialogShown) {
                     finish();
+                }
+            });
+        }
+
+        @Override
+        public void onAppLaunchFailed(String packageName, int userId, String errorCode, String detail) throws RemoteException {
+            runOnUiThread(() -> {
+                if (!mOpened && !isFinishing() && !mDialogShown) {
+                    showDetailedErrorDialog(errorCode, detail);
                 }
             });
         }
@@ -368,5 +439,11 @@ public class LoadingActivity extends VActivity {
         if (loadingView != null) {
             loadingView.stopAnim();
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        cancelTimeout();
+        super.onDestroy();
     }
 }

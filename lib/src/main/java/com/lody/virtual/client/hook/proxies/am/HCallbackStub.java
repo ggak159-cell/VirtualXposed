@@ -72,12 +72,19 @@ public class HCallbackStub implements Handler.Callback, IInjector {
     }
 
     private static Handler getH() {
-        return ActivityThread.mH.get(VirtualCore.mainThread());
+        Object thread = VirtualCore.mainThread();
+        if (thread == null || ActivityThread.mH == null) {
+            return null;
+        }
+        return ActivityThread.mH.get(thread);
     }
 
     private static Handler.Callback getHCallback() {
         try {
             Handler handler = getH();
+            if (handler == null || mirror.android.os.Handler.mCallback == null) {
+                return null;
+            }
             return mirror.android.os.Handler.mCallback.get(handler);
         } catch (Throwable e) {
             e.printStackTrace();
@@ -128,6 +135,9 @@ public class HCallbackStub implements Handler.Callback, IInjector {
 
     private boolean handleLaunchActivity(Message msg) {
         Object r = msg.obj;
+        if (r == null || ActivityThread.ActivityClientRecord.intent == null) {
+            return true;
+        }
         Intent stubIntent = ActivityThread.ActivityClientRecord.intent.get(r);
         StubActivityRecord saveInstance = new StubActivityRecord(stubIntent);
         if (saveInstance.intent == null) {
@@ -135,43 +145,69 @@ public class HCallbackStub implements Handler.Callback, IInjector {
         }
         Intent intent = saveInstance.intent;
         ComponentName caller = saveInstance.caller;
-        IBinder token = ActivityThread.ActivityClientRecord.token.get(r);
+        IBinder token = ActivityThread.ActivityClientRecord.token != null
+                ? ActivityThread.ActivityClientRecord.token.get(r)
+                : null;
         ActivityInfo info = saveInstance.info;
         if (info == null) {
-            return true;
+            Diagnostics.reportLaunchFailure(intent, intent.getPackage(), saveInstance.userId,
+                    Diagnostics.STUB_ACTIVITY_FAILED, TAG,
+                    "ActivityClientRecord missing ActivityInfo in StubActivityRecord", (String) null);
+            return false;
         }
         if (VClientImpl.get().getToken() == null) {
             InstalledAppInfo installedAppInfo = VirtualCore.get().getInstalledAppInfo(info.packageName, 0);
             if (installedAppInfo == null) {
-                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
+                Diagnostics.reportLaunchFailure(intent, info.packageName, saveInstance.userId,
+                        Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
                         "InstalledAppInfo missing during launch for " + info.packageName, (String) null);
                 return false;
             }
             VActivityManager.get().processRestarted(info.packageName, info.processName, saveInstance.userId);
             if (VClientImpl.get().getToken() == null) {
-                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
+                Diagnostics.reportLaunchFailure(intent, info.packageName, saveInstance.userId,
+                        Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
                         "processRestarted failed to initialize client token for " + info.packageName, (String) null);
                 return false;
             }
-            getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
+            Handler h = getH();
+            if (h == null) {
+                Diagnostics.reportLaunchFailure(intent, info.packageName, saveInstance.userId,
+                        Diagnostics.FRAMEWORK_HOOK_FAILED, TAG,
+                        "ActivityThread Handler unavailable to re-dispatch launch for " + info.packageName, (String) null);
+                return false;
+            }
+            h.sendMessageAtFrontOfQueue(Message.obtain(msg));
             return false;
         }
         if (!VClientImpl.get().isBound()) {
             VClientImpl.get().bindApplication(info.packageName, info.processName);
             if (!VClientImpl.get().isBound()) {
-                Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
+                Diagnostics.reportLaunchFailure(intent, info.packageName, saveInstance.userId,
+                        Diagnostics.APPLICATION_BIND_FAILED, TAG,
                         "bindApplication failed to bind " + info.packageName, (String) null);
                 return false;
             }
-            getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
+            Handler h = getH();
+            if (h == null) {
+                Diagnostics.reportLaunchFailure(intent, info.packageName, saveInstance.userId,
+                        Diagnostics.FRAMEWORK_HOOK_FAILED, TAG,
+                        "ActivityThread Handler unavailable after binding " + info.packageName, (String) null);
+                return false;
+            }
+            h.sendMessageAtFrontOfQueue(Message.obtain(msg));
             return false;
         }
         int taskId = getTaskForActivity(token);
         VActivityManager.get().onActivityCreate(ComponentUtils.toComponentName(info), caller, token, info, intent, ComponentUtils.getTaskAffinity(info), taskId, info.launchMode, info.flags);
         ClassLoader appClassLoader = VClientImpl.get().getClassLoader(info.applicationInfo);
-        intent.setExtrasClassLoader(appClassLoader);
+        if (appClassLoader != null) {
+            intent.setExtrasClassLoader(appClassLoader);
+        }
         ActivityThread.ActivityClientRecord.intent.set(r, intent);
-        ActivityThread.ActivityClientRecord.activityInfo.set(r, info);
+        if (ActivityThread.ActivityClientRecord.activityInfo != null) {
+            ActivityThread.ActivityClientRecord.activityInfo.set(r, info);
+        }
         return true;
     }
 
@@ -217,12 +253,22 @@ public class HCallbackStub implements Handler.Callback, IInjector {
 
     @Override
     public void inject() throws Throwable {
+        Handler handler = getH();
+        if (handler == null || mirror.android.os.Handler.mCallback == null) {
+            Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED, TAG,
+                    "Unable to inject HCallbackStub: mainThread Handler unavailable", (String) null);
+            return;
+        }
         otherCallback = getHCallback();
-        mirror.android.os.Handler.mCallback.set(getH(), this);
+        mirror.android.os.Handler.mCallback.set(handler, this);
     }
 
     @Override
     public boolean isEnvBad() {
+        Handler handler = getH();
+        if (handler == null || mirror.android.os.Handler.mCallback == null) {
+            return false;
+        }
         Handler.Callback callback = getHCallback();
         boolean envBad = callback != this;
         if (callback != null && envBad) {
@@ -303,7 +349,8 @@ public class HCallbackStub implements Handler.Callback, IInjector {
         return null;
     }
 
-    private boolean writeLaunchItemFields(Object launchItem, Intent intent, ActivityInfo info) {
+    private boolean writeLaunchItemFields(Object launchItem, Intent intent, ActivityInfo info,
+                                          String packageName, int userId) {
         boolean intentWritten = false;
         boolean infoWritten = false;
         try {
@@ -327,7 +374,8 @@ public class HCallbackStub implements Handler.Callback, IInjector {
             }
         }
         if (!intentWritten || !infoWritten) {
-            Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED, TAG,
+            Diagnostics.reportLaunchFailure(intent, packageName, userId,
+                    Diagnostics.FRAMEWORK_HOOK_FAILED, TAG,
                     "Failed to rewrite LaunchActivityItem fields (intentWritten=" + intentWritten + ", infoWritten=" + infoWritten + ")",
                     (String) null);
             return false;
@@ -340,6 +388,9 @@ public class HCallbackStub implements Handler.Callback, IInjector {
         List<Object> clientTransactionItemCallBacks = getTransactionItems(clientTransaction);
         if (clientTransactionItemCallBacks != null && !clientTransactionItemCallBacks.isEmpty()) {
             for (Object callBacks : clientTransactionItemCallBacks) {
+                Intent resolvedIntent = null;
+                String resolvedPkg = null;
+                int resolvedUserId = -1;
                 try {
                     if (callBacks != null && callBacks.getClass().getName().contains("LaunchActivityItem")) {
                         Intent stubIntent = extractLaunchItemIntent(callBacks);
@@ -349,6 +400,13 @@ public class HCallbackStub implements Handler.Callback, IInjector {
                         }
 
                         Intent intent = saveInstance.intent;
+                        resolvedIntent = intent;
+                        resolvedUserId = saveInstance.userId;
+                        resolvedPkg = intent.getPackage();
+                        if (resolvedPkg == null && intent.getComponent() != null) {
+                            resolvedPkg = intent.getComponent().getPackageName();
+                        }
+
                         ComponentName caller = saveInstance.caller;
                         IBinder token = resolveActivityToken(clientTransaction, callBacks);
                         if (token == null) {
@@ -357,49 +415,70 @@ public class HCallbackStub implements Handler.Callback, IInjector {
                         }
                         ActivityInfo info = saveInstance.info;
                         if (info == null) {
-                            Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, TAG,
+                            Diagnostics.reportLaunchFailure(intent, resolvedPkg, resolvedUserId,
+                                    Diagnostics.STUB_ACTIVITY_FAILED, TAG,
                                     "LaunchActivityItem missing ActivityInfo in StubActivityRecord", (String) null);
                             return false;
                         }
+                        resolvedPkg = info.packageName;
                         if (VClientImpl.get().getToken() == null) {
                             InstalledAppInfo installedAppInfo = VirtualCore.get().getInstalledAppInfo(info.packageName, 0);
                             if (installedAppInfo == null) {
-                                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
+                                Diagnostics.reportLaunchFailure(intent, info.packageName, saveInstance.userId,
+                                        Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
                                         "InstalledAppInfo missing for " + info.packageName, (String) null);
                                 return false;
                             }
                             VActivityManager.get().processRestarted(info.packageName, info.processName, saveInstance.userId);
                             if (VClientImpl.get().getToken() == null) {
-                                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
+                                Diagnostics.reportLaunchFailure(intent, info.packageName, saveInstance.userId,
+                                        Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
                                         "processRestarted failed to assign client token for " + info.packageName, (String) null);
                                 return false;
                             }
-                            getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
+                            Handler h = getH();
+                            if (h == null) {
+                                Diagnostics.reportLaunchFailure(intent, info.packageName, saveInstance.userId,
+                                        Diagnostics.FRAMEWORK_HOOK_FAILED, TAG,
+                                        "ActivityThread Handler unavailable to re-dispatch transaction for " + info.packageName, (String) null);
+                                return false;
+                            }
+                            h.sendMessageAtFrontOfQueue(Message.obtain(msg));
                             return false;
                         }
                         if (!VClientImpl.get().isBound()) {
                             VClientImpl.get().bindApplication(info.packageName, info.processName);
                             if (!VClientImpl.get().isBound()) {
-                                Diagnostics.record(Diagnostics.APPLICATION_BIND_FAILED, TAG,
+                                Diagnostics.reportLaunchFailure(intent, info.packageName, saveInstance.userId,
+                                        Diagnostics.APPLICATION_BIND_FAILED, TAG,
                                         "bindApplication failed for " + info.packageName, (String) null);
                                 return false;
                             }
-                            getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
+                            Handler h = getH();
+                            if (h == null) {
+                                Diagnostics.reportLaunchFailure(intent, info.packageName, saveInstance.userId,
+                                        Diagnostics.FRAMEWORK_HOOK_FAILED, TAG,
+                                        "ActivityThread Handler unavailable after binding " + info.packageName, (String) null);
+                                return false;
+                            }
+                            h.sendMessageAtFrontOfQueue(Message.obtain(msg));
                             return false;
                         }
                         int taskId = getTaskForActivity(token);
                         VActivityManager.get().onActivityCreate(ComponentUtils.toComponentName(info), caller, token, info, intent, ComponentUtils.getTaskAffinity(info), taskId, info.launchMode, info.flags);
                         ClassLoader appClassLoader = VClientImpl.get().getClassLoader(info.applicationInfo);
-
-                        intent.setExtrasClassLoader(appClassLoader);
-                        if (!writeLaunchItemFields(callBacks, saveInstance.intent, saveInstance.info)) {
+                        if (appClassLoader != null) {
+                            intent.setExtrasClassLoader(appClassLoader);
+                        }
+                        if (!writeLaunchItemFields(callBacks, saveInstance.intent, saveInstance.info, info.packageName, saveInstance.userId)) {
                             return false;
                         }
 
                         return true;
                     }
                 } catch (Throwable e) {
-                    Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, TAG,
+                    Diagnostics.reportLaunchFailure(resolvedIntent, resolvedPkg, resolvedUserId,
+                            Diagnostics.STUB_ACTIVITY_FAILED, TAG,
                             "handleLaunchActivity2 threw exception", e);
                     return false;
                 }

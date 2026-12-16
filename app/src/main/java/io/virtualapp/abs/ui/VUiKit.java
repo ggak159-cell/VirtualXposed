@@ -33,6 +33,12 @@ public class VUiKit {
 		gUiHandler.postDelayed(r, delay);
 	}
 
+	public static void removeCallbacks(Runnable r) {
+		if (r != null) {
+			gUiHandler.removeCallbacks(r);
+		}
+	}
+
 	public static void sleep(long time) {
 		try {
 			Thread.sleep(time);

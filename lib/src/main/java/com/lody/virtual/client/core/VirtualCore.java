@@ -182,6 +182,7 @@ public final class VirtualCore {
             if (Looper.myLooper() != Looper.getMainLooper()) {
                 throw new IllegalStateException("VirtualCore.startup() must called in main thread.");
             }
+            com.lody.virtual.helper.compat.HiddenApiCompat.exemptAll();
             VASettings.STUB_CP_AUTHORITY = context.getPackageName() + "." + VASettings.STUB_DEF_AUTHORITY;
             ServiceManagerNative.SERVICE_CP_AUTH = context.getPackageName() + "." + ServiceManagerNative.SERVICE_DEF_AUTH;
             this.context = context;
@@ -458,7 +459,8 @@ public final class VirtualCore {
         }
         int[] users = info.getInstalledUsers();
         int userId = (users != null && users.length > 0) ? users[0] : 0;
-        return getLaunchIntent(packageName, userId) != null;
+        List<ResolveInfo> launchActivities = getLaunchActivities(packageName, userId);
+        return launchActivities != null && !launchActivities.isEmpty();
     }
 
     public List<ResolveInfo> getLaunchActivities(String packageName, int userId) {
@@ -517,8 +519,10 @@ public final class VirtualCore {
     public Intent getLaunchIntent(String packageName, int userId) {
         List<ResolveInfo> ris = getLaunchActivities(packageName, userId);
         if (ris.isEmpty()) {
-            Diagnostics.record(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "VirtualCore",
-                    "No virtual launcher activity found for package=" + packageName + " userId=" + userId, (String) null);
+            Diagnostics.recordForPackage(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "VirtualCore",
+                    packageName, userId,
+                    "No virtual launcher activity found for package=" + packageName + " userId=" + userId,
+                    (String) null);
             return null;
         }
         return buildLaunchIntent(ris.get(0));
@@ -620,6 +624,10 @@ public final class VirtualCore {
     }
 
     public abstract static class UiCallback extends IUiCallback.Stub {
+        @Override
+        public void onAppLaunchFailed(String packageName, int userId, String errorCode, String detail) throws RemoteException {
+            // Optional override for callers displaying launch errors.
+        }
     }
 
     public void setUiCallback(Intent intent, IUiCallback callback) {

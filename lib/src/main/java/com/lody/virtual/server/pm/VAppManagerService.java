@@ -63,6 +63,10 @@ public class VAppManagerService implements IAppManager {
         return sService.get();
     }
 
+    public static void resetForTesting() {
+        sService.set(null);
+    }
+
     public static void systemReady() {
         VEnvironment.systemReady();
         VAppManagerService instance = new VAppManagerService();
@@ -81,6 +85,17 @@ public class VAppManagerService implements IAppManager {
     @Override
     public void scanApps() {
         if (mBooting) {
+            return;
+        }
+        if (VPackageManagerService.get() == null || VUserManagerService.get() == null) {
+            boolean pmReady = VPackageManagerService.get() != null;
+            boolean umReady = VUserManagerService.get() != null;
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "VAppManagerService",
+                    "Aborting scanApps: critical dependencies not ready (PM=" + pmReady + ", UM=" + umReady + ")", (Throwable) null);
+            com.lody.virtual.helper.SubsystemState.markFailed(
+                    com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_APP_MANAGER,
+                    "VAppManagerService",
+                    "scanApps aborted: Package Manager or User Manager not ready");
             return;
         }
         synchronized (this) {
@@ -112,11 +127,30 @@ public class VAppManagerService implements IAppManager {
         }
     }
 
+    private int[] getUserIdsSafely() {
+        VUserManagerService um = VUserManagerService.get();
+        if (um != null) {
+            int[] ids = um.getUserIds();
+            if (ids != null && ids.length > 0) {
+                return ids;
+            }
+        }
+        return new int[]{0};
+    }
+
+    private boolean userExistsSafely(int userId) {
+        VUserManagerService um = VUserManagerService.get();
+        if (um != null) {
+            return um.exists(userId);
+        }
+        return userId == 0;
+    }
+
     private void ensureGmsEnabledForAllUsersLocked() {
         if (!isAnyGmsInstalledLocked()) {
             return;
         }
-        int[] userIds = VUserManagerService.get().getUserIds();
+        int[] userIds = getUserIdsSafely();
         if (userIds == null) {
             return;
         }
@@ -132,7 +166,7 @@ public class VAppManagerService implements IAppManager {
     }
 
     private void enableInstalledGmsForUserLocked(int userId, boolean notify) {
-        if (!VUserManagerService.get().exists(userId)) {
+        if (!userExistsSafely(userId)) {
             return;
         }
         for (String gmsPkg : GmsSupport.getGmsPackages()) {
@@ -161,7 +195,7 @@ public class VAppManagerService implements IAppManager {
     private void cleanUpResidualFiles(PackageSetting ps) {
         File dataAppDir = VEnvironment.getDataAppPackageDirectory(ps.packageName);
         FileUtils.deleteDir(dataAppDir);
-        for (int userId : VUserManagerService.get().getUserIds()) {
+        for (int userId : getUserIdsSafely()) {
             FileUtils.deleteDir(VEnvironment.getDataUserPackageDirectory(userId, ps.packageName));
         }
     }
@@ -282,7 +316,7 @@ public class VAppManagerService implements IAppManager {
         if (pkgDirs == null || pkgDirs.length == 0) {
             return;
         }
-        int[] userIds = VUserManagerService.get().getUserIds();
+        int[] userIds = getUserIdsSafely();
         boolean recoveredAny = false;
         for (File pkgDir : pkgDirs) {
             if (!pkgDir.isDirectory()) {
@@ -424,7 +458,10 @@ public class VAppManagerService implements IAppManager {
         if (res.isUpdate) {
             FileUtils.deleteDir(libDir);
             VEnvironment.getOdexFile(pkg.packageName).delete();
-            VActivityManagerService.get().killAppByPkg(pkg.packageName, VUserHandle.USER_ALL);
+            VActivityManagerService ams = VActivityManagerService.get();
+            if (ams != null) {
+                ams.killAppByPkg(pkg.packageName, VUserHandle.USER_ALL);
+            }
         }
         if (!libDir.exists() && !libDir.mkdirs()) {
             return InstallResult.makeFailure("Unable to create lib dir.");

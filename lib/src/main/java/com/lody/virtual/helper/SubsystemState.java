@@ -17,6 +17,9 @@ public final class SubsystemState {
         ACTIVITY_LAUNCH("Activity Launching", false),
         CLASS_LOADER("ClassLoader Initialization", false),
         NATIVE_ENGINE("Native Engine", false),
+        PACKAGE_MANAGER("Virtual Package Manager", false),
+        USER_MANAGER("Virtual User Manager", false),
+        ACCOUNT_MANAGER("Virtual Account Manager", true),
         XPOSED_FRAMEWORK("Xposed Framework", true),
         XPOSED_MODULE_LOADING("Xposed Module Loading", true);
 

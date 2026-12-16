@@ -1,6 +1,11 @@
 package com.lody.virtual.helper;
 
+import android.content.Intent;
 import android.os.Bundle;
+import android.os.RemoteException;
+
+import com.lody.virtual.helper.compat.BundleCompat;
+import com.lody.virtual.server.interfaces.IUiCallback;
 
 import org.junit.After;
 import org.junit.Before;
@@ -10,6 +15,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -63,5 +69,78 @@ public class DiagnosticsTest {
 
         Diagnostics.clear();
         assertNull(Diagnostics.getLastError());
+    }
+
+    @Test
+    public void getLastErrorForPackageIgnoresUnrelatedPackageErrors() {
+        Diagnostics.recordForPackage(
+                Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND,
+                "VirtualCore",
+                "com.google.android.feedback",
+                0,
+                "No virtual launcher activity found for package=com.google.android.feedback userId=0",
+                (String) null
+        );
+
+        Diagnostics.DiagnosticRecord apkExtractor =
+                Diagnostics.getLastErrorForPackage("com.vadhod.apkextractor");
+        assertNull("Diagnostic scoped to com.google.android.feedback must not leak to com.vadhod.apkextractor",
+                apkExtractor);
+
+        Diagnostics.DiagnosticRecord feedback =
+                Diagnostics.getLastErrorForPackage("com.google.android.feedback");
+        assertNotNull(feedback);
+        assertEquals("com.google.android.feedback", feedback.packageName);
+
+        Diagnostics.recordForPackage(
+                Diagnostics.APPLICATION_BIND_FAILED,
+                "VClientImpl",
+                "com.vadhod.apkextractor",
+                0,
+                "Failed binding com.vadhod.apkextractor",
+                (String) null
+        );
+        Diagnostics.DiagnosticRecord scoped =
+                Diagnostics.getLastErrorForPackage("com.vadhod.apkextractor");
+        assertNotNull(scoped);
+        assertEquals(Diagnostics.APPLICATION_BIND_FAILED, scoped.code);
+        assertEquals("com.vadhod.apkextractor", scoped.packageName);
+    }
+
+    @Test
+    public void notifyUiCallbackFailedDeliversFailureToAttachedBinder() {
+        final AtomicReference<String> receivedPkg = new AtomicReference<>();
+        final AtomicReference<String> receivedCode = new AtomicReference<>();
+        final AtomicReference<String> receivedDetail = new AtomicReference<>();
+
+        IUiCallback.Stub callback = new IUiCallback.Stub() {
+            @Override
+            public void onAppOpened(String packageName, int userId) throws RemoteException {
+            }
+
+            @Override
+            public void onAppLaunchFailed(String packageName, int userId, String errorCode, String detail) throws RemoteException {
+                receivedPkg.set(packageName);
+                receivedCode.set(errorCode);
+                receivedDetail.set(detail);
+            }
+        };
+
+        Intent targetIntent = new Intent(Intent.ACTION_MAIN);
+        Bundle sender = new Bundle();
+        BundleCompat.putBinder(sender, "_VA_|_ui_callback_", callback.asBinder());
+        targetIntent.putExtra("_VA_|_sender_", sender);
+
+        Diagnostics.notifyUiCallbackFailed(
+                targetIntent,
+                "com.vadhod.apkextractor",
+                0,
+                Diagnostics.STUB_ACTIVITY_FAILED,
+                "Stub launch failed"
+        );
+
+        assertEquals("com.vadhod.apkextractor", receivedPkg.get());
+        assertEquals(Diagnostics.STUB_ACTIVITY_FAILED, receivedCode.get());
+        assertEquals("Stub launch failed", receivedDetail.get());
     }
 }

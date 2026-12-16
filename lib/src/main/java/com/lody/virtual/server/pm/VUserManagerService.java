@@ -14,6 +14,7 @@ import android.util.Xml;
 import com.lody.virtual.R;
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.env.Constants;
+import com.lody.virtual.helper.SubsystemState;
 import com.lody.virtual.helper.compat.ActivityManagerCompat;
 import com.lody.virtual.helper.utils.ArrayUtils;
 import com.lody.virtual.helper.utils.AtomicFile;
@@ -115,33 +116,34 @@ public class VUserManagerService implements IUserManager {
         mPm = pm;
         mInstallLock = installLock;
         mPackagesLock = packagesLock;
+        mUsersDir = new File(dataDir, USER_INFO_DIR);
+        mUserListFile = new File(mUsersDir, USER_LIST_FILENAME);
+        mBaseUserPath = baseUserPath;
         synchronized (mInstallLock) {
             synchronized (mPackagesLock) {
-                mUsersDir = new File(dataDir, USER_INFO_DIR);
-                mUsersDir.mkdirs();
-                // Make zeroth user directory, for services to migrate their files to that location
-                File userZeroDir = new File(mUsersDir, "0");
-                userZeroDir.mkdirs();
-                mBaseUserPath = baseUserPath;
-//                FileUtils.setPermissions(mUsersDir.toString(),
-//                        FileUtils.S_IRWXU|FileUtils.S_IRWXG
-//                        |FileUtils.S_IROTH|FileUtils.S_IXOTH,
-//                        -1, -1);
-                mUserListFile = new File(mUsersDir, USER_LIST_FILENAME);
-                readUserListLocked();
-                // Prune out any partially created/partially removed users.
-                ArrayList<VUserInfo> partials = new ArrayList<VUserInfo>();
-                for (int i = 0; i < mUsers.size(); i++) {
-                    VUserInfo ui = mUsers.valueAt(i);
-                    if (ui.partial && i != 0) {
-                        partials.add(ui);
+                try {
+                    mUsersDir.mkdirs();
+                    // Make zeroth user directory, for services to migrate their files to that location
+                    File userZeroDir = new File(mUsersDir, "0");
+                    userZeroDir.mkdirs();
+                    readUserListLocked();
+                    // Prune out any partially created/partially removed users.
+                    ArrayList<VUserInfo> partials = new ArrayList<VUserInfo>();
+                    for (int i = 0; i < mUsers.size(); i++) {
+                        VUserInfo ui = mUsers.valueAt(i);
+                        if (ui != null && ui.partial && i != 0) {
+                            partials.add(ui);
+                        }
                     }
-                }
-                for (int i = 0; i < partials.size(); i++) {
-                    VUserInfo ui = partials.get(i);
-                    VLog.w(LOG_TAG, "Removing partially created user #" + i
-                            + " (name=" + ui.name + ")");
-                    removeUserStateLocked(ui.id);
+                    for (int i = 0; i < partials.size(); i++) {
+                        VUserInfo ui = partials.get(i);
+                        VLog.w(LOG_TAG, "Removing partially created user #" + i
+                                + " (name=" + ui.name + ")");
+                        removeUserStateLocked(ui.id);
+                    }
+                } catch (Throwable t) {
+                    VLog.e(LOG_TAG, "Error initializing user list in VUserManagerService constructor", t);
+                    fallbackToSingleUserLocked();
                 }
                 sInstance = this;
             }
@@ -150,15 +152,39 @@ public class VUserManagerService implements IUserManager {
 
     public static VUserManagerService get() {
         synchronized (VUserManagerService.class) {
+            if (sInstance == null) {
+                try {
+                    Context context = VirtualCore.get() != null ? VirtualCore.get().getContext() : null;
+                    VPackageManagerService pm = VPackageManagerService.get();
+                    new VUserManagerService(context, pm, new char[0],
+                            PackageCacheManager.PACKAGE_CACHE);
+                } catch (Throwable t) {
+                    VLog.e(LOG_TAG, "Lazy auto-recovery in VUserManagerService.get() failed", t);
+                }
+            }
             return sInstance;
         }
     }
 
     public static void systemReady(Context context, VPackageManagerService pm) {
         synchronized (VUserManagerService.class) {
-            if (sInstance == null && context != null) {
-                new VUserManagerService(context, pm, new char[0], new java.util.HashMap<String, com.lody.virtual.server.pm.parser.VPackage>());
+            if (sInstance == null) {
+                if (context == null) {
+                    context = VirtualCore.get() != null ? VirtualCore.get().getContext() : null;
+                }
+                if (pm == null) {
+                    pm = VPackageManagerService.get();
+                }
+                new VUserManagerService(context, pm, new char[0],
+                        PackageCacheManager.PACKAGE_CACHE);
+                SubsystemState.markInitialized(SubsystemState.Subsystem.USER_MANAGER, "VUserManagerService", "Ready");
             }
+        }
+    }
+
+    public static void resetForTesting() {
+        synchronized (VUserManagerService.class) {
+            sInstance = null;
         }
     }
 
@@ -835,7 +861,9 @@ public class VUserManagerService implements IUserManager {
 
     private void removeUserStateLocked(int userHandle) {
         // Cleanup package manager settings
-        mPm.cleanUpUser(userHandle);
+        if (mPm != null) {
+            mPm.cleanUpUser(userHandle);
+        }
 
         // Remove this user from the list
         mUsers.remove(userHandle);

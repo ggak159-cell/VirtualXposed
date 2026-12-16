@@ -16,8 +16,8 @@ public class SubsystemStateTest {
     }
 
     @Test
-    public void tracksAllEightIndependentSubsystems() {
-        assertEquals(8, SubsystemState.Subsystem.values().length);
+    public void tracksAllElevenIndependentSubsystems() {
+        assertEquals(11, SubsystemState.Subsystem.values().length);
         for (SubsystemState.Subsystem s : SubsystemState.Subsystem.values()) {
             SubsystemState.StateSnapshot snap = SubsystemState.getSnapshot(s);
             assertNotNull(snap);

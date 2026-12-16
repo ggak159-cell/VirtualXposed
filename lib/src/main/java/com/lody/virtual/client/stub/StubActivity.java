@@ -33,15 +33,18 @@ public abstract class StubActivity extends Activity {
 			return;
 		}
 		StubActivityRecord r = new StubActivityRecord(stubIntent);
+		String pkg = r.info != null ? r.info.packageName : (r.intent != null ? r.intent.getPackage() : null);
 		if (stubIntent.getBooleanExtra(EXTRA_STUB_REENTRY, false)
 				|| (r.intent != null && r.intent.getBooleanExtra(EXTRA_STUB_REENTRY, false))) {
-			Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
+			Diagnostics.reportLaunchFailure(r.intent, pkg, r.userId,
+					Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
 					"Detected StubActivity re-entry loop (HCallbackStub interception did not swap target)", (String) null);
 			finish();
 			return;
 		}
 		if (r.intent == null || r.info == null) {
-			Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
+			Diagnostics.reportLaunchFailure(r.intent, pkg, r.userId,
+					Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
 					"StubActivityRecord missing target intent or ActivityInfo", (String) null);
 			finish();
 			return;
@@ -66,12 +69,14 @@ public abstract class StubActivity extends Activity {
 			} else {
 				int res = VActivityManager.get().startActivity(r.intent, r.userId);
 				if (res < 0) {
-					Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
+					Diagnostics.reportLaunchFailure(r.intent, r.info.packageName, r.userId,
+							Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
 							"Cross-process launch from StubActivity failed with code=" + res + " for " + r.info.packageName, (String) null);
 				}
 			}
 		} catch (Throwable e) {
-			Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
+			Diagnostics.reportLaunchFailure(r.intent, r.info.packageName, r.userId,
+					Diagnostics.STUB_ACTIVITY_FAILED, "StubActivity",
 					"StubActivity forwarding failed for " + r.info.packageName, e);
 		} finally {
 			finish();

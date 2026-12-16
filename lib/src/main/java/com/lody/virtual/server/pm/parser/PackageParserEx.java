@@ -685,6 +685,9 @@ public class PackageParserEx {
     }
 
     public static void initApplicationInfoBase(PackageSetting ps, VPackage p) {
+        if (p == null || p.applicationInfo == null) {
+            return;
+        }
         ApplicationInfo ai = p.applicationInfo;
         ai.flags |= ApplicationInfo.FLAG_HAS_CODE;
         if (TextUtils.isEmpty(ai.processName)) {

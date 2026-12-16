@@ -17,10 +17,13 @@ import android.os.IBinder;
 import android.text.TextUtils;
 import android.util.Log;
 
+import android.content.Context;
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.fixer.ComponentFixer;
 import com.lody.virtual.client.stub.VASettings;
+import com.lody.virtual.helper.SubsystemState;
 import com.lody.virtual.helper.compat.ObjectsCompat;
+import com.lody.virtual.helper.utils.VLog;
 import com.lody.virtual.os.VUserHandle;
 import com.lody.virtual.remote.VParceledListSlice;
 import com.lody.virtual.server.IPackageInstaller;
@@ -97,121 +100,232 @@ public class VPackageManagerService implements IPackageManager {
 
 
     public VPackageManagerService() {
-        Intent intent = new Intent();
-        intent.setClassName(VirtualCore.get().getHostPkg(), VASettings.RESOLVER_ACTIVITY);
-        mResolveInfo = VirtualCore.get().getUnHookPackageManager().resolveActivity(intent, 0);
+        ResolveInfo resolveInfo = null;
+        try {
+            VirtualCore core = VirtualCore.get();
+            String hostPkg = core != null ? core.getHostPkg() : null;
+            PackageManager pm = core != null ? core.getUnHookPackageManager() : null;
+            if (hostPkg != null && pm != null) {
+                Intent intent = new Intent();
+                intent.setClassName(hostPkg, VASettings.RESOLVER_ACTIVITY);
+                resolveInfo = pm.resolveActivity(intent, 0);
+            }
+        } catch (Throwable t) {
+            VLog.w(TAG, "Failed to resolve host resolver activity in VPackageManagerService", t);
+        }
+        mResolveInfo = resolveInfo;
     }
 
     public static void systemReady() {
-        VPackageManagerService instance = new VPackageManagerService();
-        new VUserManagerService(VirtualCore.get().getContext(), instance, new char[0], instance.mPackages);
-        gService.set(instance);
+        synchronized (VPackageManagerService.class) {
+            VPackageManagerService instance = gService.get();
+            if (instance == null) {
+                instance = new VPackageManagerService();
+                gService.set(instance);
+                SubsystemState.markInitialized(SubsystemState.Subsystem.PACKAGE_MANAGER, "VPackageManagerService", "Ready");
+            }
+            // Ensure any pre-cached packages are analyzed in case packages were loaded early
+            instance.analyzeAllCachedPackagesLocked();
+            // Deterministic dependency initialization: VUserManagerService
+            try {
+                VirtualCore core = VirtualCore.get();
+                Context context = core != null ? core.getContext() : null;
+                VUserManagerService.systemReady(context, instance);
+            } catch (Throwable t) {
+                VLog.e(TAG, "VUserManagerService initialization failed during PM systemReady", t);
+                SubsystemState.markFailed(SubsystemState.Subsystem.USER_MANAGER, "VUserManagerService", t.getMessage());
+            }
+        }
     }
 
     public static VPackageManagerService get() {
         return gService.get();
     }
 
+    public static void resetForTesting() {
+        synchronized (VPackageManagerService.class) {
+            gService.set(null);
+        }
+    }
 
-    void analyzePackageLocked(VPackage pkg) {
-        int N = pkg.activities.size();
-        for (int i = 0; i < N; i++) {
-            VPackage.ActivityComponent a = pkg.activities.get(i);
-            if (a.info.processName == null) {
-                a.info.processName = a.info.packageName;
-            }
-            mActivities.addActivity(a, "activity");
-        }
-        N = pkg.services.size();
-        for (int i = 0; i < N; i++) {
-            VPackage.ServiceComponent a = pkg.services.get(i);
-            if (a.info.processName == null) {
-                a.info.processName = a.info.packageName;
-            }
-            mServices.addService(a);
-        }
-        N = pkg.receivers.size();
-        for (int i = 0; i < N; i++) {
-            VPackage.ActivityComponent a = pkg.receivers.get(i);
-            if (a.info.processName == null) {
-                a.info.processName = a.info.packageName;
-            }
-            mReceivers.addActivity(a, "receiver");
-        }
-
-        N = pkg.providers.size();
-        for (int i = 0; i < N; i++) {
-            VPackage.ProviderComponent p = pkg.providers.get(i);
-            if (p.info.processName == null) {
-                p.info.processName = p.info.packageName;
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-                mProviders.addProvider(p);
-            }
-            String names[] = p.info.authority.split(";");
-            for (String name : names) {
-                if (!mProvidersByAuthority.containsKey(name)) {
-                    mProvidersByAuthority.put(name, p);
+    public void analyzeAllCachedPackagesLocked() {
+        synchronized (mPackages) {
+            for (VPackage pkg : mPackages.values()) {
+                if (pkg != null) {
+                    analyzePackageLocked(pkg);
                 }
             }
-            mProvidersByComponent.put(p.getComponentName(), p);
+        }
+    }
+
+    void analyzePackageLocked(VPackage pkg) {
+        if (pkg == null) {
+            return;
+        }
+        if (pkg.activities != null) {
+            int N = pkg.activities.size();
+            for (int i = 0; i < N; i++) {
+                VPackage.ActivityComponent a = pkg.activities.get(i);
+                if (a == null || a.info == null) {
+                    continue;
+                }
+                if (a.info.processName == null) {
+                    a.info.processName = a.info.packageName != null ? a.info.packageName : pkg.packageName;
+                }
+                mActivities.addActivity(a, "activity");
+            }
+        }
+        if (pkg.services != null) {
+            int N = pkg.services.size();
+            for (int i = 0; i < N; i++) {
+                VPackage.ServiceComponent a = pkg.services.get(i);
+                if (a == null || a.info == null) {
+                    continue;
+                }
+                if (a.info.processName == null) {
+                    a.info.processName = a.info.packageName != null ? a.info.packageName : pkg.packageName;
+                }
+                mServices.addService(a);
+            }
+        }
+        if (pkg.receivers != null) {
+            int N = pkg.receivers.size();
+            for (int i = 0; i < N; i++) {
+                VPackage.ActivityComponent a = pkg.receivers.get(i);
+                if (a == null || a.info == null) {
+                    continue;
+                }
+                if (a.info.processName == null) {
+                    a.info.processName = a.info.packageName != null ? a.info.packageName : pkg.packageName;
+                }
+                mReceivers.addActivity(a, "receiver");
+            }
         }
 
-        N = pkg.permissions.size();
-        for (int i = 0; i < N; i++) {
-            VPackage.PermissionComponent permission = pkg.permissions.get(i);
-            mPermissions.put(permission.className, permission);
+        if (pkg.providers != null) {
+            int N = pkg.providers.size();
+            for (int i = 0; i < N; i++) {
+                VPackage.ProviderComponent p = pkg.providers.get(i);
+                if (p == null || p.info == null) {
+                    continue;
+                }
+                if (p.info.processName == null) {
+                    p.info.processName = p.info.packageName != null ? p.info.packageName : pkg.packageName;
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT && mProviders != null) {
+                    mProviders.addProvider(p);
+                }
+                if (p.info.authority != null) {
+                    String names[] = p.info.authority.split(";");
+                    for (String name : names) {
+                        if (name != null && !name.isEmpty() && !mProvidersByAuthority.containsKey(name)) {
+                            mProvidersByAuthority.put(name, p);
+                        }
+                    }
+                }
+                ComponentName componentName = p.getComponentName();
+                if (componentName != null) {
+                    mProvidersByComponent.put(componentName, p);
+                }
+            }
         }
-        N = pkg.permissionGroups.size();
-        for (int i = 0; i < N; i++) {
-            VPackage.PermissionGroupComponent group = pkg.permissionGroups.get(i);
-            mPermissionGroups.put(group.className, group);
+
+        if (pkg.permissions != null) {
+            int N = pkg.permissions.size();
+            for (int i = 0; i < N; i++) {
+                VPackage.PermissionComponent permission = pkg.permissions.get(i);
+                if (permission != null && permission.className != null) {
+                    mPermissions.put(permission.className, permission);
+                }
+            }
+        }
+        if (pkg.permissionGroups != null) {
+            int N = pkg.permissionGroups.size();
+            for (int i = 0; i < N; i++) {
+                VPackage.PermissionGroupComponent group = pkg.permissionGroups.get(i);
+                if (group != null && group.className != null) {
+                    mPermissionGroups.put(group.className, group);
+                }
+            }
         }
     }
 
     void deletePackageLocked(String packageName) {
+        if (packageName == null) {
+            return;
+        }
         VPackage pkg = mPackages.get(packageName);
         if (pkg == null) {
             return;
         }
-        int N = pkg.activities.size();
-        for (int i = 0; i < N; i++) {
-            VPackage.ActivityComponent a = pkg.activities.get(i);
-            mActivities.removeActivity(a, "activity");
+        if (pkg.activities != null) {
+            int N = pkg.activities.size();
+            for (int i = 0; i < N; i++) {
+                VPackage.ActivityComponent a = pkg.activities.get(i);
+                if (a != null) {
+                    mActivities.removeActivity(a, "activity");
+                }
+            }
         }
-        N = pkg.services.size();
-        for (int i = 0; i < N; i++) {
-            VPackage.ServiceComponent a = pkg.services.get(i);
-            mServices.removeService(a);
+        if (pkg.services != null) {
+            int N = pkg.services.size();
+            for (int i = 0; i < N; i++) {
+                VPackage.ServiceComponent a = pkg.services.get(i);
+                if (a != null) {
+                    mServices.removeService(a);
+                }
+            }
         }
-        N = pkg.receivers.size();
-        for (int i = 0; i < N; i++) {
-            VPackage.ActivityComponent a = pkg.receivers.get(i);
-            mReceivers.removeActivity(a, "receiver");
+        if (pkg.receivers != null) {
+            int N = pkg.receivers.size();
+            for (int i = 0; i < N; i++) {
+                VPackage.ActivityComponent a = pkg.receivers.get(i);
+                if (a != null) {
+                    mReceivers.removeActivity(a, "receiver");
+                }
+            }
         }
 
-        N = pkg.providers.size();
-        for (int i = 0; i < N; i++) {
-            VPackage.ProviderComponent p = pkg.providers.get(i);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-                mProviders.removeProvider(p);
+        if (pkg.providers != null) {
+            int N = pkg.providers.size();
+            for (int i = 0; i < N; i++) {
+                VPackage.ProviderComponent p = pkg.providers.get(i);
+                if (p == null) {
+                    continue;
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT && mProviders != null) {
+                    mProviders.removeProvider(p);
+                }
+                if (p.info != null && p.info.authority != null) {
+                    String names[] = p.info.authority.split(";");
+                    for (String name : names) {
+                        mProvidersByAuthority.remove(name);
+                    }
+                }
+                ComponentName componentName = p.getComponentName();
+                if (componentName != null) {
+                    mProvidersByComponent.remove(componentName);
+                }
             }
-            String names[] = p.info.authority.split(";");
-            for (String name : names) {
-                mProvidersByAuthority.remove(name);
-            }
-            mProvidersByComponent.remove(p.getComponentName());
         }
 
-        N = pkg.permissions.size();
-        for (int i = 0; i < N; i++) {
-            VPackage.PermissionComponent permission = pkg.permissions.get(i);
-            mPermissions.remove(permission.className);
+        if (pkg.permissions != null) {
+            int N = pkg.permissions.size();
+            for (int i = 0; i < N; i++) {
+                VPackage.PermissionComponent permission = pkg.permissions.get(i);
+                if (permission != null && permission.className != null) {
+                    mPermissions.remove(permission.className);
+                }
+            }
         }
-        N = pkg.permissionGroups.size();
-        for (int i = 0; i < N; i++) {
-            VPackage.PermissionGroupComponent group = pkg.permissionGroups.get(i);
-            mPermissionGroups.remove(group.className);
+        if (pkg.permissionGroups != null) {
+            int N = pkg.permissionGroups.size();
+            for (int i = 0; i < N; i++) {
+                VPackage.PermissionGroupComponent group = pkg.permissionGroups.get(i);
+                if (group != null && group.className != null) {
+                    mPermissionGroups.remove(group.className);
+                }
+            }
         }
     }
 
@@ -237,10 +351,13 @@ public class VPackageManagerService implements IPackageManager {
 
     @Override
     public PackageInfo getPackageInfo(String packageName, int flags, int userId) {
+        if (packageName == null) {
+            return null;
+        }
         checkUserId(userId);
         synchronized (mPackages) {
             VPackage p = mPackages.get(packageName);
-            if (p != null) {
+            if (p != null && p.mExtras instanceof PackageSetting) {
                 PackageSetting ps = (PackageSetting) p.mExtras;
                 return generatePackageInfo(p, ps, flags, userId);
             }
@@ -250,8 +367,11 @@ public class VPackageManagerService implements IPackageManager {
 
     private PackageInfo generatePackageInfo(VPackage p, PackageSetting ps, int flags, int userId) {
         flags = updateFlagsNought(flags);
+        PackageUserState userState = ps != null ? ps.readUserState(userId) : null;
+        long firstInstallTime = ps != null ? ps.firstInstallTime : 0L;
+        long lastUpdateTime = ps != null ? ps.lastUpdateTime : 0L;
         PackageInfo packageInfo = PackageParserEx.generatePackageInfo(p, flags,
-                ps.firstInstallTime, ps.lastUpdateTime, ps.readUserState(userId), userId);
+                firstInstallTime, lastUpdateTime, userState, userId);
         if (packageInfo != null) {
             return packageInfo;
         }
@@ -275,18 +395,28 @@ public class VPackageManagerService implements IPackageManager {
     }
 
     private void checkUserId(int userId) {
-        if (!VUserManagerService.get().exists(userId)) {
+        VUserManagerService um = VUserManagerService.get();
+        if (um == null) {
+            if (userId != 0) {
+                throw new SecurityException("VUserManagerService uninitialized, invalid userId " + userId);
+            }
+            return;
+        }
+        if (!um.exists(userId)) {
             throw new SecurityException("Invalid userId " + userId);
         }
     }
 
     @Override
     public ActivityInfo getActivityInfo(ComponentName component, int flags, int userId) {
+        if (component == null) {
+            return null;
+        }
         checkUserId(userId);
         flags = updateFlagsNought(flags);
         synchronized (mPackages) {
             VPackage p = mPackages.get(component.getPackageName());
-            if (p != null) {
+            if (p != null && p.mExtras instanceof PackageSetting) {
                 PackageSetting ps = (PackageSetting) p.mExtras;
                 VPackage.ActivityComponent a = mActivities.mActivities.get(component);
                 if (a != null) {
@@ -301,13 +431,18 @@ public class VPackageManagerService implements IPackageManager {
 
     @Override
     public boolean activitySupportsIntent(ComponentName component, Intent intent, String resolvedType) {
+        if (component == null || intent == null) {
+            return false;
+        }
         synchronized (mPackages) {
             VPackage.ActivityComponent a = mActivities.mActivities.get(component);
-            if (a == null) {
+            if (a == null || a.intents == null) {
                 return false;
             }
             for (int i = 0; i < a.intents.size(); i++) {
-                if (a.intents.get(i).filter.match(intent.getAction(), resolvedType, intent.getScheme(), intent.getData(),
+                VPackage.ActivityIntentInfo intentInfo = a.intents.get(i);
+                if (intentInfo != null && intentInfo.filter != null
+                        && intentInfo.filter.match(intent.getAction(), resolvedType, intent.getScheme(), intent.getData(),
                         intent.getCategories(), TAG) >= 0) {
                     return true;
                 }
@@ -318,11 +453,14 @@ public class VPackageManagerService implements IPackageManager {
 
     @Override
     public ActivityInfo getReceiverInfo(ComponentName component, int flags, int userId) {
+        if (component == null) {
+            return null;
+        }
         checkUserId(userId);
         flags = updateFlagsNought(flags);
         synchronized (mPackages) {
             VPackage p = mPackages.get(component.getPackageName());
-            if (p != null) {
+            if (p != null && p.mExtras instanceof PackageSetting) {
                 PackageSetting ps = (PackageSetting) p.mExtras;
                 VPackage.ActivityComponent a = mReceivers.mActivities.get(component);
                 if (a != null) {
@@ -337,11 +475,14 @@ public class VPackageManagerService implements IPackageManager {
 
     @Override
     public ServiceInfo getServiceInfo(ComponentName component, int flags, int userId) {
+        if (component == null) {
+            return null;
+        }
         checkUserId(userId);
         flags = updateFlagsNought(flags);
         synchronized (mPackages) {
             VPackage p = mPackages.get(component.getPackageName());
-            if (p != null) {
+            if (p != null && p.mExtras instanceof PackageSetting) {
                 PackageSetting ps = (PackageSetting) p.mExtras;
                 VPackage.ServiceComponent s = mServices.mServices.get(component);
                 if (s != null) {
@@ -356,11 +497,14 @@ public class VPackageManagerService implements IPackageManager {
 
     @Override
     public ProviderInfo getProviderInfo(ComponentName component, int flags, int userId) {
+        if (component == null) {
+            return null;
+        }
         checkUserId(userId);
         flags = updateFlagsNought(flags);
         synchronized (mPackages) {
             VPackage p = mPackages.get(component.getPackageName());
-            if (p != null) {
+            if (p != null && p.mExtras instanceof PackageSetting) {
                 PackageSetting ps = (PackageSetting) p.mExtras;
                 VPackage.ProviderComponent provider = mProvidersByComponent.get(component);
                 if (provider != null) {
@@ -425,6 +569,9 @@ public class VPackageManagerService implements IPackageManager {
 
     @Override
     public List<ResolveInfo> queryIntentActivities(Intent intent, String resolvedType, int flags, int userId) {
+        if (intent == null) {
+            return Collections.emptyList();
+        }
         checkUserId(userId);
         flags = updateFlagsNought(flags);
         ComponentName comp = intent.getComponent();
@@ -432,7 +579,7 @@ public class VPackageManagerService implements IPackageManager {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1) {
                 if (intent.getSelector() != null) {
                     intent = intent.getSelector();
-                    comp = intent.getComponent();
+                    comp = intent != null ? intent.getComponent() : null;
                 }
             }
         }
@@ -463,6 +610,9 @@ public class VPackageManagerService implements IPackageManager {
 
     @Override
     public List<ResolveInfo> queryIntentReceivers(Intent intent, String resolvedType, int flags, int userId) {
+        if (intent == null) {
+            return Collections.emptyList();
+        }
         checkUserId(userId);
         flags = updateFlagsNought(flags);
         ComponentName comp = intent.getComponent();
@@ -470,7 +620,7 @@ public class VPackageManagerService implements IPackageManager {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1) {
                 if (intent.getSelector() != null) {
                     intent = intent.getSelector();
-                    comp = intent.getComponent();
+                    comp = intent != null ? intent.getComponent() : null;
                 }
             }
         }
@@ -501,6 +651,9 @@ public class VPackageManagerService implements IPackageManager {
 
     @Override
     public ResolveInfo resolveService(Intent intent, String resolvedType, int flags, int userId) {
+        if (intent == null) {
+            return null;
+        }
         checkUserId(userId);
         flags = updateFlagsNought(flags);
         List<ResolveInfo> query = queryIntentServices(intent, resolvedType, flags, userId);
@@ -516,6 +669,9 @@ public class VPackageManagerService implements IPackageManager {
 
     @Override
     public List<ResolveInfo> queryIntentServices(Intent intent, String resolvedType, int flags, int userId) {
+        if (intent == null) {
+            return Collections.emptyList();
+        }
         checkUserId(userId);
         flags = updateFlagsNought(flags);
         ComponentName comp = intent.getComponent();
@@ -523,7 +679,7 @@ public class VPackageManagerService implements IPackageManager {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1) {
                 if (intent.getSelector() != null) {
                     intent = intent.getSelector();
-                    comp = intent.getComponent();
+                    comp = intent != null ? intent.getComponent() : null;
                 }
             }
         }
@@ -555,6 +711,9 @@ public class VPackageManagerService implements IPackageManager {
     @TargetApi(Build.VERSION_CODES.KITKAT)
     @Override
     public List<ResolveInfo> queryIntentContentProviders(Intent intent, String resolvedType, int flags, int userId) {
+        if (intent == null || mProviders == null) {
+            return Collections.emptyList();
+        }
         checkUserId(userId);
         flags = updateFlagsNought(flags);
         ComponentName comp = intent.getComponent();
@@ -562,7 +721,7 @@ public class VPackageManagerService implements IPackageManager {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1) {
                 if (intent.getSelector() != null) {
                     intent = intent.getSelector();
-                    comp = intent.getComponent();
+                    comp = intent != null ? intent.getComponent() : null;
                 }
             }
         }
@@ -599,10 +758,15 @@ public class VPackageManagerService implements IPackageManager {
         // reader
         synchronized (mPackages) {
             for (VPackage.ProviderComponent p : mProvidersByComponent.values()) {
+                if (p == null || p.owner == null || !(p.owner.mExtras instanceof PackageSetting) || p.info == null) {
+                    continue;
+                }
                 PackageSetting ps = (PackageSetting) p.owner.mExtras;
-                if (processName == null || ps.appId == VUserHandle.getAppId(vuid) && p.info.processName.equals(processName)) {
+                if (processName == null || (ps.appId == VUserHandle.getAppId(vuid) && processName.equals(p.info.processName))) {
                     ProviderInfo providerInfo = PackageParserEx.generateProviderInfo(p, flags, ps.readUserState(userId), userId);
-                    finalList.add(providerInfo);
+                    if (providerInfo != null) {
+                        finalList.add(providerInfo);
+                    }
                 }
             }
         }
@@ -618,10 +782,12 @@ public class VPackageManagerService implements IPackageManager {
         ArrayList<PackageInfo> pkgList = new ArrayList<>(mPackages.size());
         synchronized (mPackages) {
             for (VPackage p : mPackages.values()) {
-                PackageSetting ps = (PackageSetting) p.mExtras;
-                PackageInfo info = generatePackageInfo(p, ps, flags, userId);
-                if (info != null) {
-                    pkgList.add(info);
+                if (p != null && p.mExtras instanceof PackageSetting) {
+                    PackageSetting ps = (PackageSetting) p.mExtras;
+                    PackageInfo info = generatePackageInfo(p, ps, flags, userId);
+                    if (info != null) {
+                        pkgList.add(info);
+                    }
                 }
             }
         }
@@ -635,9 +801,13 @@ public class VPackageManagerService implements IPackageManager {
         ArrayList<ApplicationInfo> list = new ArrayList<>(mPackages.size());
         synchronized (mPackages) {
             for (VPackage p : mPackages.values()) {
-                PackageSetting ps = (PackageSetting) p.mExtras;
-                ApplicationInfo info = PackageParserEx.generateApplicationInfo(p, flags, ps.readUserState(userId), userId);
-                list.add(info);
+                if (p != null && p.mExtras instanceof PackageSetting) {
+                    PackageSetting ps = (PackageSetting) p.mExtras;
+                    ApplicationInfo info = PackageParserEx.generateApplicationInfo(p, flags, ps.readUserState(userId), userId);
+                    if (info != null) {
+                        list.add(info);
+                    }
+                }
             }
         }
         return new VParceledListSlice<>(list);
@@ -686,17 +856,22 @@ public class VPackageManagerService implements IPackageManager {
 
     @Override
     public ProviderInfo resolveContentProvider(String name, int flags, int userId) {
+        if (name == null) {
+            return null;
+        }
         checkUserId(userId);
         flags = updateFlagsNought(flags);
         synchronized (mPackages) {
             final VPackage.ProviderComponent provider = mProvidersByAuthority.get(name);
-            if (provider != null) {
+            if (provider != null && provider.owner != null && provider.owner.mExtras instanceof PackageSetting) {
                 PackageSetting ps = (PackageSetting) provider.owner.mExtras;
                 ProviderInfo providerInfo = PackageParserEx.generateProviderInfo(provider, flags, ps.readUserState(userId), userId);
                 if (providerInfo != null) {
                     VPackage p = mPackages.get(providerInfo.packageName);
-                    PackageSetting settings = (PackageSetting) p.mExtras;
-                    ComponentFixer.fixComponentInfo(settings, providerInfo, userId);
+                    if (p != null && p.mExtras instanceof PackageSetting) {
+                        PackageSetting settings = (PackageSetting) p.mExtras;
+                        ComponentFixer.fixComponentInfo(settings, providerInfo, userId);
+                    }
                     return providerInfo;
                 }
             }
@@ -706,11 +881,14 @@ public class VPackageManagerService implements IPackageManager {
 
     @Override
     public ApplicationInfo getApplicationInfo(String packageName, int flags, int userId) {
+        if (packageName == null) {
+            return null;
+        }
         checkUserId(userId);
         flags = updateFlagsNought(flags);
         synchronized (mPackages) {
             VPackage p = mPackages.get(packageName);
-            if (p != null) {
+            if (p != null && p.mExtras instanceof PackageSetting) {
                 PackageSetting ps = (PackageSetting) p.mExtras;
                 return PackageParserEx.generateApplicationInfo(p, flags, ps.readUserState(userId), userId);
             }
@@ -722,12 +900,14 @@ public class VPackageManagerService implements IPackageManager {
     public String[] getPackagesForUid(int uid) {
         int userId = VUserHandle.getUserId(uid);
         checkUserId(userId);
-        synchronized (this) {
+        synchronized (mPackages) {
             List<String> pkgList = new ArrayList<>(2);
             for (VPackage p : mPackages.values()) {
-                PackageSetting settings = (PackageSetting) p.mExtras;
-                if (VUserHandle.getUid(userId, settings.appId) == uid) {
-                    pkgList.add(p.packageName);
+                if (p != null && p.mExtras instanceof PackageSetting) {
+                    PackageSetting settings = (PackageSetting) p.mExtras;
+                    if (VUserHandle.getUid(userId, settings.appId) == uid) {
+                        pkgList.add(p.packageName);
+                    }
                 }
             }
             return pkgList.toArray(new String[pkgList.size()]);
@@ -736,10 +916,13 @@ public class VPackageManagerService implements IPackageManager {
 
     @Override
     public int getPackageUid(String packageName, int userId) {
+        if (packageName == null) {
+            return -1;
+        }
         checkUserId(userId);
         synchronized (mPackages) {
             VPackage p = mPackages.get(packageName);
-            if (p != null) {
+            if (p != null && p.mExtras instanceof PackageSetting) {
                 PackageSetting ps = (PackageSetting) p.mExtras;
                 return VUserHandle.getUid(userId, ps.appId);
             }
@@ -752,9 +935,11 @@ public class VPackageManagerService implements IPackageManager {
         int appId = VUserHandle.getAppId(uid);
         synchronized (mPackages) {
             for (VPackage p : mPackages.values()) {
-                PackageSetting ps = (PackageSetting) p.mExtras;
-                if (ps.appId == appId) {
-                    return ps.packageName;
+                if (p != null && p.mExtras instanceof PackageSetting) {
+                    PackageSetting ps = (PackageSetting) p.mExtras;
+                    if (ps.appId == appId) {
+                        return ps.packageName;
+                    }
                 }
             }
             return null;

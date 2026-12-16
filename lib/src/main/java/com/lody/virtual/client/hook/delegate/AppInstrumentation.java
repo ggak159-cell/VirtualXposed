@@ -32,6 +32,8 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
     private static final String TAG = AppInstrumentation.class.getSimpleName();
 
     private static AppInstrumentation gDefault;
+    private volatile IBinder mPendingUiCallback;
+    private volatile String mPendingCallbackPkg;
 
     private AppInstrumentation(Instrumentation base) {
         super(base);
@@ -98,7 +100,15 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
                     }
                 }
             }
-            Diagnostics.record(Diagnostics.CLASSLOADER_INITIALIZATION_FAILED, TAG,
+            String pkg = VClientImpl.get().getCurrentPackage();
+            if (pkg == null && intent != null) {
+                pkg = intent.getPackage();
+                if (pkg == null && intent.getComponent() != null) {
+                    pkg = intent.getComponent().getPackageName();
+                }
+            }
+            Diagnostics.reportLaunchFailure(intent, pkg, VUserHandle.myUserId(),
+                    Diagnostics.CLASSLOADER_INITIALIZATION_FAILED, TAG,
                     "Unable to load activity class " + className, e);
             throw e;
         }
@@ -106,6 +116,19 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
 
     private void prepareVirtualActivityCreate(Activity activity) {
         VirtualCore.get().getComponentDelegate().beforeActivityCreate(activity);
+        if (activity != null && activity.getIntent() != null) {
+            try {
+                Bundle senderBundle = activity.getIntent().getBundleExtra("_VA_|_sender_");
+                if (senderBundle != null) {
+                    IBinder cb = BundleCompat.getBinder(senderBundle, "_VA_|_ui_callback_");
+                    if (cb != null) {
+                        mPendingUiCallback = cb;
+                        mPendingCallbackPkg = VClientImpl.get().getCurrentPackage();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         IBinder token = mirror.android.app.Activity.mToken != null ? mirror.android.app.Activity.mToken.get(activity) : null;
         ActivityClientRecord r = VActivityManager.get().getActivityRecord(token);
         if (r != null) {
@@ -163,16 +186,34 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         VActivityManager.get().onActivityResumed(activity);
         super.callActivityOnResume(activity);
         VirtualCore.get().getComponentDelegate().afterActivityResume(activity);
-        Intent intent = activity.getIntent();
+        IBinder callbackToken = null;
+        Intent intent = activity != null ? activity.getIntent() : null;
         if (intent != null) {
             try {
                 Bundle bundle = intent.getBundleExtra("_VA_|_sender_");
                 if (bundle != null) {
-                    IBinder callbackToken = BundleCompat.getBinder(bundle, "_VA_|_ui_callback_");
-                    IUiCallback callback = IUiCallback.Stub.asInterface(callbackToken);
-                    if (callback != null) {
-                        callback.onAppOpened(VClientImpl.get().getCurrentPackage(), VUserHandle.myUserId());
+                    callbackToken = BundleCompat.getBinder(bundle, "_VA_|_ui_callback_");
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (callbackToken == null) {
+            callbackToken = mPendingUiCallback;
+        }
+        if (callbackToken != null) {
+            try {
+                IUiCallback callback = IUiCallback.Stub.asInterface(callbackToken);
+                if (callback != null) {
+                    String pkg = VClientImpl.get().getCurrentPackage();
+                    if (pkg == null) {
+                        pkg = mPendingCallbackPkg;
                     }
+                    if (pkg == null && activity != null) {
+                        pkg = activity.getPackageName();
+                    }
+                    callback.onAppOpened(pkg, VUserHandle.myUserId());
+                    mPendingUiCallback = null;
+                    mPendingCallbackPkg = null;
                 }
             } catch (Throwable t) {
                 t.printStackTrace();

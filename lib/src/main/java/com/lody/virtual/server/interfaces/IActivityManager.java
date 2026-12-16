@@ -105,4 +105,8 @@ public interface IActivityManager {
     void broadcastFinish(PendingResultData res) throws RemoteException;
 
     void notifyBadgerChange(BadgerInfo info) throws RemoteException;
+
+    void reportLaunchDiagnostic(String packageName, int userId, String code, String message) throws RemoteException;
+
+    Bundle getLastLaunchDiagnostic(String packageName, int userId) throws RemoteException;
 }

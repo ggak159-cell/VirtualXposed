@@ -428,10 +428,11 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
         if (reuseTask == null) {
             Intent newTaskStub = prepareNewTaskStubIntentLocked(userId, intent, info);
             if (newTaskStub == null) {
-                Diagnostics.DiagnosticRecord rec = Diagnostics.getLastError(Diagnostics.VIRTUAL_PROCESS_START_FAILED);
+                Diagnostics.DiagnosticRecord rec = Diagnostics.getLastErrorForPackage(info.packageName);
                 String msg = rec != null ? rec.toString() : ("Failed to initialize virtual process for " + info.packageName);
                 SubsystemState.markFailed(Subsystem.ACTIVITY_LAUNCH, "ActivityStack", msg);
                 Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
+                mService.reportLaunchDiagnostic(info.packageName, userId, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
                 resultBundle.putInt("result", ActivityManagerCompat.START_ABORTED);
                 return resultBundle;
             }
@@ -444,10 +445,11 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
             }
             int startRes = startStubIntentFromServer(newTaskStub, options);
             if (startRes < 0) {
-                Diagnostics.DiagnosticRecord rec = Diagnostics.getLastError(Diagnostics.STUB_ACTIVITY_FAILED);
+                Diagnostics.DiagnosticRecord rec = Diagnostics.getLastErrorForPackage(info.packageName);
                 String msg = rec != null ? rec.toString() : "Host refused stub activity start from server process.";
                 SubsystemState.markFailed(Subsystem.ACTIVITY_LAUNCH, "ActivityStack", msg);
                 Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.STUB_ACTIVITY_FAILED, msg);
+                mService.reportLaunchDiagnostic(info.packageName, userId, Diagnostics.STUB_ACTIVITY_FAILED, msg);
                 resultBundle.putParcelable("stubIntent", newTaskStub);
             } else {
                 SubsystemState.markInitialized(Subsystem.ACTIVITY_LAUNCH, "ActivityStack",
@@ -493,10 +495,11 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
             }
             destIntent = startActivityProcess(userId, sourceRecord, intent, info);
             if (destIntent == null) {
-                Diagnostics.DiagnosticRecord rec = Diagnostics.getLastError(Diagnostics.VIRTUAL_PROCESS_START_FAILED);
+                Diagnostics.DiagnosticRecord rec = Diagnostics.getLastErrorForPackage(info.packageName);
                 String msg = rec != null ? rec.toString() : ("Failed to initialize virtual process for " + info.packageName);
                 SubsystemState.markFailed(Subsystem.ACTIVITY_LAUNCH, "ActivityStack", msg);
                 Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
+                mService.reportLaunchDiagnostic(info.packageName, userId, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
                 resultBundle.putInt("result", ActivityManagerCompat.START_ABORTED);
                 return resultBundle;
             }
@@ -504,10 +507,11 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
             if (!started) {
                 Intent fallbackStub = prepareNewTaskStubIntentLocked(userId, intent, info);
                 if (fallbackStub == null) {
-                    Diagnostics.DiagnosticRecord rec = Diagnostics.getLastError(Diagnostics.VIRTUAL_PROCESS_START_FAILED);
+                    Diagnostics.DiagnosticRecord rec = Diagnostics.getLastErrorForPackage(info.packageName);
                     String msg = rec != null ? rec.toString() : ("Failed to start fallback stub for " + info.packageName);
                     SubsystemState.markFailed(Subsystem.ACTIVITY_LAUNCH, "ActivityStack", msg);
                     Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
+                    mService.reportLaunchDiagnostic(info.packageName, userId, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
                     resultBundle.putInt("result", ActivityManagerCompat.START_ABORTED);
                     return resultBundle;
                 }
@@ -520,10 +524,11 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
                 }
                 int startRes = startStubIntentFromServer(fallbackStub, options);
                 if (startRes < 0) {
-                    Diagnostics.DiagnosticRecord rec = Diagnostics.getLastError(Diagnostics.STUB_ACTIVITY_FAILED);
+                    Diagnostics.DiagnosticRecord rec = Diagnostics.getLastErrorForPackage(info.packageName);
                     String msg = rec != null ? rec.toString() : "Fallback stub launch failed.";
                     SubsystemState.markFailed(Subsystem.ACTIVITY_LAUNCH, "ActivityStack", msg);
                     Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.STUB_ACTIVITY_FAILED, msg);
+                    mService.reportLaunchDiagnostic(info.packageName, userId, Diagnostics.STUB_ACTIVITY_FAILED, msg);
                     resultBundle.putParcelable("stubIntent", fallbackStub);
                 } else {
                     SubsystemState.markInitialized(Subsystem.ACTIVITY_LAUNCH, "ActivityStack",

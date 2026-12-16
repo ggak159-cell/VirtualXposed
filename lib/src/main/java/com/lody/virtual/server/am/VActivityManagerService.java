@@ -52,6 +52,7 @@ import com.lody.virtual.remote.PendingResultData;
 import com.lody.virtual.remote.VParceledListSlice;
 import com.lody.virtual.server.interfaces.IActivityManager;
 import com.lody.virtual.server.interfaces.IProcessObserver;
+import com.lody.virtual.server.interfaces.IUiCallback;
 import com.lody.virtual.server.pm.PackageCacheManager;
 import com.lody.virtual.server.pm.PackageSetting;
 import com.lody.virtual.server.pm.VAppManagerService;
@@ -60,9 +61,11 @@ import com.lody.virtual.server.secondary.BinderDelegateService;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -86,6 +89,10 @@ public class VActivityManagerService implements IActivityManager {
     private final Set<ServiceRecord> mHistory = new HashSet<ServiceRecord>();
     private final ProcessMap<ProcessRecord> mProcessNames = new ProcessMap<ProcessRecord>();
     private final PendingIntents mPendingIntents = new PendingIntents();
+    private final Object mLaunchDiagnosticsLock = new Object();
+    private final Map<String, Bundle> mLaunchDiagnostics = new HashMap<>();
+    private final Map<String, IUiCallback> mPendingLaunchCallbacks = new HashMap<>();
+    private Bundle mLastGlobalLaunchDiagnostic;
     private ActivityManager am = (ActivityManager) VirtualCore.get().getContext()
             .getSystemService(Context.ACTIVITY_SERVICE);
     private NotificationManager nm = (NotificationManager) VirtualCore.get().getContext()
@@ -138,6 +145,9 @@ public class VActivityManagerService implements IActivityManager {
 
     @Override
     public int startActivity(Intent intent, ActivityInfo info, IBinder resultTo, Bundle options, String resultWho, int requestCode, int userId) {
+        if (intent != null && info != null) {
+            registerPendingLaunchCallback(intent, info.packageName, userId);
+        }
         synchronized (this) {
             return mMainStack.startActivityLocked(userId, intent, info, resultTo, options, resultWho, requestCode);
         }
@@ -145,6 +155,9 @@ public class VActivityManagerService implements IActivityManager {
 
     @Override
     public Bundle prepareStartActivity(Intent intent, ActivityInfo info, IBinder resultTo, Bundle options, String resultWho, int requestCode, int userId) {
+        if (intent != null && info != null) {
+            registerPendingLaunchCallback(intent, info.packageName, userId);
+        }
         synchronized (this) {
             return mMainStack.prepareStartActivityLocked(userId, intent, info, resultTo, options, resultWho, requestCode);
         }
@@ -212,7 +225,11 @@ public class VActivityManagerService implements IActivityManager {
 
     @Override
     public void onActivityResumed(int userId, IBinder token) {
+        String pkg = mMainStack.getPackageForToken(userId, token);
         mMainStack.onActivityResumed(userId, token);
+        if (pkg != null) {
+            notifyPendingLaunchOpened(pkg, userId);
+        }
     }
 
     @Override
@@ -666,8 +683,9 @@ public class VActivityManagerService implements IActivityManager {
             if (app == null) {
                 ApplicationInfo appInfo = VPackageManagerService.get().getApplicationInfo(packageName, 0, userId);
                 if (appInfo == null) {
-                    Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
-                            "processRestarted: ApplicationInfo not found for " + packageName + " (userId=" + userId + ")", (String) null);
+                    String msg = "processRestarted: ApplicationInfo not found for " + packageName + " (userId=" + userId + ")";
+                    Diagnostics.recordForPackage(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, packageName, userId, msg, (String) null);
+                    reportLaunchDiagnostic(packageName, userId, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
                     return;
                 }
                 appInfo.flags |= ApplicationInfo.FLAG_HAS_CODE;
@@ -676,8 +694,9 @@ public class VActivityManagerService implements IActivityManager {
                 if (vpid != -1) {
                     performStartProcessLocked(uid, vpid, appInfo, processName);
                 } else {
-                    Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
-                            "processRestarted: Unable to resolve vpid for process " + stubProcessName, (String) null);
+                    String msg = "processRestarted: Unable to resolve vpid for process " + stubProcessName;
+                    Diagnostics.recordForPackage(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, packageName, userId, msg, (String) null);
+                    reportLaunchDiagnostic(packageName, userId, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
                 }
             }
         }
@@ -769,6 +788,17 @@ public class VActivityManagerService implements IActivityManager {
         mProcessNames.remove(record.processName, record.vuid);
         mPidsSelfLocked.remove(record.pid);
         processDead(record);
+        if (record.info != null && record.info.packageName != null) {
+            IUiCallback pending = peekPendingLaunchCallback(record.info.packageName, record.userId);
+            if (pending != null) {
+                reportLaunchDiagnostic(
+                        record.info.packageName,
+                        record.userId,
+                        Diagnostics.VIRTUAL_PROCESS_START_FAILED,
+                        "Virtual process " + record.processName + " terminated before launching " + record.info.packageName
+                );
+            }
+        }
         record.lock.open();
     }
 
@@ -852,8 +882,10 @@ public class VActivityManagerService implements IActivityManager {
                     com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
                     "VActivityManagerService",
                     "ProviderCall failed for " + info.packageName + ": " + t.getMessage());
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
+            Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                    Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, info.packageName, getUserId(vuid),
                     "ProviderCall failed for authority=" + authority + " pkg=" + info.packageName, t);
+            reportLaunchDiagnostic(info.packageName, getUserId(vuid), rec.code, rec.toString());
             return null;
         }
         if (res == null) {
@@ -861,8 +893,10 @@ public class VActivityManagerService implements IActivityManager {
                     com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
                     "VActivityManagerService",
                     "ProviderCall returned null for " + info.packageName);
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
+            Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                    Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, info.packageName, getUserId(vuid),
                     "ProviderCall returned null for authority=" + authority + " pkg=" + info.packageName, (String) null);
+            reportLaunchDiagnostic(info.packageName, getUserId(vuid), rec.code, rec.toString());
             return null;
         }
         int pid = res.getInt("_VA_|_pid_");
@@ -872,8 +906,10 @@ public class VActivityManagerService implements IActivityManager {
                     com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
                     "VActivityManagerService",
                     "attachClient failed for " + info.packageName);
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
+            Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                    Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, info.packageName, getUserId(vuid),
                     "attachClient failed for pkg=" + info.packageName + " process=" + processName + " vpid=" + vpid, (String) null);
+            reportLaunchDiagnostic(info.packageName, getUserId(vuid), rec.code, rec.toString());
             return null;
         }
         com.lody.virtual.helper.SubsystemState.markInitialized(
@@ -1172,5 +1208,116 @@ public class VActivityManagerService implements IActivityManager {
         intent.putExtra("packageName", info.packageName);
         intent.putExtra("badgerCount", info.badgerCount);
         VirtualCore.get().getContext().sendBroadcast(intent);
+    }
+
+    private static String launchKey(String packageName, int userId) {
+        return (packageName != null ? packageName : "") + ":" + userId;
+    }
+
+    private void registerPendingLaunchCallback(Intent intent, String packageName, int userId) {
+        if (packageName == null) {
+            return;
+        }
+        IUiCallback callback = null;
+        try {
+            Bundle bundle = intent != null ? intent.getBundleExtra("_VA_|_sender_") : null;
+            if (bundle != null) {
+                IBinder token = BundleCompat.getBinder(bundle, "_VA_|_ui_callback_");
+                if (token != null) {
+                    callback = IUiCallback.Stub.asInterface(token);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        String key = launchKey(packageName, userId);
+        synchronized (mLaunchDiagnosticsLock) {
+            mLaunchDiagnostics.remove(key);
+            if (callback != null) {
+                mPendingLaunchCallbacks.put(key, callback);
+            }
+        }
+    }
+
+    private IUiCallback peekPendingLaunchCallback(String packageName, int userId) {
+        if (packageName == null) {
+            return null;
+        }
+        synchronized (mLaunchDiagnosticsLock) {
+            return mPendingLaunchCallbacks.get(launchKey(packageName, userId));
+        }
+    }
+
+    private void notifyPendingLaunchOpened(String packageName, int userId) {
+        if (packageName == null) {
+            return;
+        }
+        IUiCallback callback;
+        String key = launchKey(packageName, userId);
+        synchronized (mLaunchDiagnosticsLock) {
+            mLaunchDiagnostics.remove(key);
+            callback = mPendingLaunchCallbacks.remove(key);
+        }
+        if (callback != null) {
+            try {
+                callback.onAppOpened(packageName, userId);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    @Override
+    public void reportLaunchDiagnostic(String packageName, int userId, String code, String message) {
+        String safeCode = code != null ? code : Diagnostics.VIRTUAL_PROCESS_START_FAILED;
+        String safeMsg = message != null ? message : "";
+        Bundle entry = new Bundle();
+        entry.putString(Diagnostics.EXTRA_ERROR_CODE, safeCode);
+        entry.putString(Diagnostics.EXTRA_ERROR_MESSAGE, safeMsg);
+        if (packageName != null) {
+            entry.putString(Diagnostics.EXTRA_PACKAGE_NAME, packageName);
+        }
+        entry.putInt(Diagnostics.EXTRA_USER_ID, userId);
+        entry.putLong(Diagnostics.EXTRA_TIMESTAMP_MS, System.currentTimeMillis());
+
+        IUiCallback callback = null;
+        synchronized (mLaunchDiagnosticsLock) {
+            if (packageName != null && !packageName.isEmpty()) {
+                String key = launchKey(packageName, userId);
+                mLaunchDiagnostics.put(key, entry);
+                callback = mPendingLaunchCallbacks.remove(key);
+            } else {
+                mLastGlobalLaunchDiagnostic = entry;
+            }
+        }
+        if (callback != null) {
+            try {
+                callback.onAppLaunchFailed(packageName, userId, safeCode, safeMsg);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    @Override
+    public Bundle getLastLaunchDiagnostic(String packageName, int userId) {
+        synchronized (mLaunchDiagnosticsLock) {
+            if (packageName != null && !packageName.isEmpty()) {
+                Bundle exact = mLaunchDiagnostics.get(launchKey(packageName, userId));
+                if (exact != null) {
+                    return new Bundle(exact);
+                }
+                for (Map.Entry<String, Bundle> e : mLaunchDiagnostics.entrySet()) {
+                    Bundle candidate = e.getValue();
+                    if (candidate != null && packageName.equals(candidate.getString(Diagnostics.EXTRA_PACKAGE_NAME))) {
+                        return new Bundle(candidate);
+                    }
+                }
+            }
+            if (mLastGlobalLaunchDiagnostic != null) {
+                long ageMs = System.currentTimeMillis() - mLastGlobalLaunchDiagnostic.getLong(Diagnostics.EXTRA_TIMESTAMP_MS, 0L);
+                if (ageMs >= 0 && ageMs <= 30_000L) {
+                    return new Bundle(mLastGlobalLaunchDiagnostic);
+                }
+            }
+        }
+        return null;
     }
 }
