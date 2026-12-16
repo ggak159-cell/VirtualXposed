@@ -199,6 +199,9 @@ public class HCallbackStub implements Handler.Callback, IInjector {
             return false;
         }
         int taskId = getTaskForActivity(token);
+        Diagnostics.recordLaunchStage(info.packageName, saveInstance.userId,
+                Diagnostics.LaunchStage.HCALLBACK_INTERCEPT, TAG,
+                "Launching activity " + info.name);
         VActivityManager.get().onActivityCreate(ComponentUtils.toComponentName(info), caller, token, info, intent, ComponentUtils.getTaskAffinity(info), taskId, info.launchMode, info.flags);
         ClassLoader appClassLoader = VClientImpl.get().getClassLoader(info.applicationInfo);
         if (appClassLoader != null) {
@@ -465,6 +468,9 @@ public class HCallbackStub implements Handler.Callback, IInjector {
                             return false;
                         }
                         int taskId = getTaskForActivity(token);
+                        Diagnostics.recordLaunchStage(info.packageName, saveInstance.userId,
+                                Diagnostics.LaunchStage.HCALLBACK_INTERCEPT, TAG,
+                                "ClientTransaction LaunchActivityItem " + info.name);
                         VActivityManager.get().onActivityCreate(ComponentUtils.toComponentName(info), caller, token, info, intent, ComponentUtils.getTaskAffinity(info), taskId, info.launchMode, info.flags);
                         ClassLoader appClassLoader = VClientImpl.get().getClassLoader(info.applicationInfo);
                         if (appClassLoader != null) {

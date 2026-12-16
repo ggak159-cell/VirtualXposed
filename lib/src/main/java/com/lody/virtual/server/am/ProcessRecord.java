@@ -24,6 +24,7 @@ final class ProcessRecord extends Binder implements Comparable<ProcessRecord> {
 	public int vpid;
 	public int userId;
 	boolean doneExecuting;
+	volatile boolean dead;
     int priority;
 
 	public ProcessRecord(ApplicationInfo info, String processName, int vuid, int vpid) {

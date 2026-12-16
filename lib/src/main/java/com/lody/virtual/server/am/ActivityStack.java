@@ -25,11 +25,13 @@ import com.lody.virtual.helper.utils.ArrayUtils;
 import com.lody.virtual.helper.utils.ClassUtils;
 import com.lody.virtual.helper.utils.ComponentUtils;
 import com.lody.virtual.helper.utils.Reflect;
+import com.lody.virtual.helper.utils.VLog;
 import com.lody.virtual.remote.AppTaskInfo;
 import com.lody.virtual.remote.StubActivityRecord;
 
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.ListIterator;
 
 import mirror.RefMethod;
@@ -62,7 +64,8 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
 
     ActivityStack(VActivityManagerService mService) {
         this.mService = mService;
-        mAM = (ActivityManager) VirtualCore.get().getContext().getSystemService(Context.ACTIVITY_SERVICE);
+        Context context = VirtualCore.get().getContext();
+        mAM = context != null ? (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE) : null;
     }
 
     private static void removeFlags(Intent intent, int flags) {
@@ -87,14 +90,18 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
 
 
     private void deliverNewIntentLocked(ActivityRecord sourceRecord, ActivityRecord targetRecord, Intent intent) {
-        if (targetRecord == null) {
+        if (targetRecord == null || targetRecord.process == null) {
             return;
         }
         String creator = sourceRecord != null ? sourceRecord.component.getPackageName() : "android";
+        if (targetRecord.process.client == null) {
+            mService.handleClientDead(targetRecord.process, null);
+            return;
+        }
         try {
             targetRecord.process.client.scheduleNewIntent(creator, targetRecord.token, intent);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            mService.handleClientDead(targetRecord.process, e);
         } catch (NullPointerException npe) {
             npe.printStackTrace();
         }
@@ -439,6 +446,9 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
             if (returnStubIntentForNewTask) {
                 SubsystemState.markInitialized(Subsystem.ACTIVITY_LAUNCH, "ActivityStack",
                         "Prepared stub activity intent for " + info.packageName);
+                Diagnostics.recordLaunchStage(info.packageName, userId,
+                        Diagnostics.LaunchStage.STUB_ACTIVITY_LAUNCH, "ActivityStack",
+                        newTaskStub.getComponent() != null ? newTaskStub.getComponent().getClassName() : "StubActivity");
                 resultBundle.putParcelable("stubIntent", newTaskStub);
                 resultBundle.putInt("result", 0);
                 return resultBundle;
@@ -448,12 +458,16 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
                 Diagnostics.DiagnosticRecord rec = Diagnostics.getLastErrorForPackage(info.packageName);
                 String msg = rec != null ? rec.toString() : "Host refused stub activity start from server process.";
                 SubsystemState.markFailed(Subsystem.ACTIVITY_LAUNCH, "ActivityStack", msg);
+                Diagnostics.recordLaunchStage(info.packageName, userId, Diagnostics.LaunchStage.LAUNCH_FAILED, "ActivityStack", msg);
                 Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.STUB_ACTIVITY_FAILED, msg);
                 mService.reportLaunchDiagnostic(info.packageName, userId, Diagnostics.STUB_ACTIVITY_FAILED, msg);
                 resultBundle.putParcelable("stubIntent", newTaskStub);
             } else {
                 SubsystemState.markInitialized(Subsystem.ACTIVITY_LAUNCH, "ActivityStack",
                         "Started stub activity from server for " + info.packageName);
+                Diagnostics.recordLaunchStage(info.packageName, userId,
+                        Diagnostics.LaunchStage.STUB_ACTIVITY_LAUNCH, "ActivityStack",
+                        "Server started stub activity");
             }
             resultBundle.putInt("result", startRes);
             return resultBundle;
@@ -602,24 +616,35 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
     }
 
     private void scheduleFinishMarkedActivityLocked() {
-        int N = mHistory.size();
-        while (N-- > 0) {
-            final TaskRecord task = mHistory.valueAt(N);
-            for (final ActivityRecord r : task.activities) {
-                if (!r.marked) {
-                    continue;
-                }
-                VirtualRuntime.getUIHandler().post(new Runnable() {
-                    @Override
-                    public void run() {
-                        try {
-                            r.process.client.finishActivity(r.token);
-                        } catch (RemoteException e) {
-                            e.printStackTrace();
+        List<ActivityRecord> markedRecords = new ArrayList<>();
+        synchronized (mHistory) {
+            int N = mHistory.size();
+            while (N-- > 0) {
+                final TaskRecord task = mHistory.valueAt(N);
+                synchronized (task.activities) {
+                    for (final ActivityRecord r : task.activities) {
+                        if (r.marked) {
+                            markedRecords.add(r);
                         }
                     }
-                });
+                }
             }
+        }
+        for (final ActivityRecord r : markedRecords) {
+            VirtualRuntime.getUIHandler().post(new Runnable() {
+                @Override
+                public void run() {
+                    if (r.process == null || r.process.client == null) {
+                        mService.handleClientDead(r.process, null);
+                        return;
+                    }
+                    try {
+                        r.process.client.finishActivity(r.token);
+                    } catch (RemoteException e) {
+                        mService.handleClientDead(r.process, e);
+                    }
+                }
+            });
         }
     }
 
@@ -801,7 +826,7 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
                 }
             }
         } catch (Throwable e) {
-            e.printStackTrace();
+            VLog.w("ActivityStack", "fetchStubActivity theme lookup failed for " + targetInfo.packageName, e);
         }
 
         boolean isDialogStyle = isFloating || isTranslucent || showWallpaper;
@@ -877,6 +902,9 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
     }
 
     void processDied(ProcessRecord record) {
+        if (record == null) {
+            return;
+        }
         synchronized (mHistory) {
             optimizeTasksLocked();
             int N = mHistory.size();
@@ -886,7 +914,7 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
                     Iterator<ActivityRecord> iterator = task.activities.iterator();
                     while (iterator.hasNext()) {
                         ActivityRecord r = iterator.next();
-                        if (r.process.pid == record.pid) {
+                        if (r.process != null && (r.process == record || r.process.pid == record.pid)) {
                             iterator.remove();
                             if (task.activities.isEmpty()) {
                                 mHistory.remove(task.taskId);
@@ -895,7 +923,6 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
                     }
                 }
             }
-
         }
     }
 

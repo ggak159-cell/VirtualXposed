@@ -109,7 +109,7 @@ public final class ArtHookBackendRegistry {
             SubsystemState.markUnsupported(Subsystem.XPOSED_MODULE_LOADING, null,
                     "Xposed module loading disabled on API " + sdkInt + " (standard cloned apps remain enabled).");
         }
-        Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, TAG, summary, fallbackResult.error);
+        Diagnostics.record(Diagnostics.XPOSED_FRAMEWORK_INITIALIZATION_FAILED, TAG, summary, fallbackResult.error);
         return fallbackResult;
     }
 }

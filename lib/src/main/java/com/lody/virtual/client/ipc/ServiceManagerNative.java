@@ -2,14 +2,18 @@ package com.lody.virtual.client.ipc;
 
 import android.content.Context;
 import android.os.Bundle;
+import android.os.DeadObjectException;
 import android.os.IBinder;
 import android.os.RemoteException;
 
 import com.lody.virtual.client.core.VirtualCore;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.compat.BundleCompat;
 import com.lody.virtual.helper.utils.VLog;
 import com.lody.virtual.server.ServiceCache;
 import com.lody.virtual.server.interfaces.IServiceFetcher;
+
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * @author Lody
@@ -31,21 +35,36 @@ public class ServiceManagerNative {
     private static final String TAG = ServiceManagerNative.class.getSimpleName();
     public static String SERVICE_CP_AUTH = "virtual.service.BinderProvider";
 
-    private static IServiceFetcher sFetcher;
+    private static volatile IServiceFetcher sFetcher;
+    private static volatile IBinder sFetcherBinder;
+    private static final AtomicLong sServerEpoch = new AtomicLong(0L);
+
+    public static long getServerEpoch() {
+        return sServerEpoch.get();
+    }
 
     private static IServiceFetcher getServiceFetcher() {
-        if (sFetcher == null || !sFetcher.asBinder().isBinderAlive()) {
+        IBinder currentBinder = sFetcherBinder;
+        if (sFetcher == null || currentBinder == null || !currentBinder.isBinderAlive()) {
             synchronized (ServiceManagerNative.class) {
-                if (sFetcher == null || !sFetcher.asBinder().isBinderAlive()) {
+                currentBinder = sFetcherBinder;
+                if (sFetcher == null || currentBinder == null || !currentBinder.isBinderAlive()) {
+                    sFetcher = null;
+                    sFetcherBinder = null;
                     Context context = VirtualCore.get().getContext();
-                    for (int retry = 0; retry < 15 && (sFetcher == null || !sFetcher.asBinder().isBinderAlive()); retry++) {
+                    if (context == null) {
+                        return null;
+                    }
+                    for (int retry = 0; retry < 15 && (sFetcher == null || sFetcherBinder == null || !sFetcherBinder.isBinderAlive()); retry++) {
                         try {
                             Bundle response = new ProviderCall.Builder(context, SERVICE_CP_AUTH).methodName("@").call();
                             if (response != null) {
                                 IBinder binder = BundleCompat.getBinder(response, "_VA_|_binder_");
                                 if (binder != null && binder.isBinderAlive()) {
                                     linkBinderDied(binder);
+                                    sFetcherBinder = binder;
                                     sFetcher = IServiceFetcher.Stub.asInterface(binder);
+                                    sServerEpoch.incrementAndGet();
                                     break;
                                 }
                             }
@@ -62,11 +81,35 @@ public class ServiceManagerNative {
     }
 
     public static void ensureServerStarted() {
-        new ProviderCall.Builder(VirtualCore.get().getContext(), SERVICE_CP_AUTH).methodName("ensure_created").call();
+        Context context = VirtualCore.get().getContext();
+        if (context == null) {
+            return;
+        }
+        try {
+            new ProviderCall.Builder(context, SERVICE_CP_AUTH).methodName("ensure_created").call();
+        } catch (Throwable t) {
+            VLog.w(TAG, "ensureServerStarted failed: %s", t.getMessage());
+        }
     }
 
-    public static void clearServerFetcher() {
+    public static synchronized void clearServerFetcher() {
         sFetcher = null;
+        sFetcherBinder = null;
+        sServerEpoch.incrementAndGet();
+    }
+
+    public static synchronized void clearServerFetcher(IBinder expectedBinder) {
+        if (expectedBinder == null || expectedBinder == sFetcherBinder) {
+            sFetcher = null;
+            sFetcherBinder = null;
+            sServerEpoch.incrementAndGet();
+        }
+    }
+
+    public static synchronized IServiceFetcher reconnect() {
+        clearServerFetcher();
+        ensureServerStarted();
+        return getServiceFetcher();
     }
 
     private static void linkBinderDied(final IBinder binder) {
@@ -76,13 +119,20 @@ public class ServiceManagerNative {
         IBinder.DeathRecipient deathRecipient = new IBinder.DeathRecipient() {
             @Override
             public void binderDied() {
-                binder.unlinkToDeath(this, 0);
+                try {
+                    binder.unlinkToDeath(this, 0);
+                } catch (Throwable ignored) {
+                }
+                clearServerFetcher(binder);
+                VLog.w(TAG, "Server IServiceFetcher binder died; cleared cached fetcher (epoch=%d).",
+                        sServerEpoch.get());
             }
         };
         try {
             binder.linkToDeath(deathRecipient, 0);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            clearServerFetcher(binder);
+            VLog.w(TAG, "linkToDeath failed for server fetcher binder: %s", e.getMessage());
         }
     }
 
@@ -95,7 +145,19 @@ public class ServiceManagerNative {
             try {
                 return fetcher.getService(name);
             } catch (RemoteException e) {
-                e.printStackTrace();
+                VLog.w(TAG, "getService(%s) hit %s; reconnecting server.", name, e.getClass().getSimpleName());
+                if (e instanceof DeadObjectException) {
+                    Diagnostics.record(Diagnostics.SERVER_CONNECTION_LOST, TAG,
+                            "Server Binder died while querying service " + name + "; reconnecting", e);
+                }
+                fetcher = reconnect();
+                if (fetcher != null) {
+                    try {
+                        return fetcher.getService(name);
+                    } catch (RemoteException retryErr) {
+                        VLog.e(TAG, "getService(%s) retry failed: %s", name, retryErr.getMessage());
+                    }
+                }
             }
         }
         VLog.e(TAG, "GetService(%s) return null.", name);
@@ -107,11 +169,19 @@ public class ServiceManagerNative {
         if (fetcher != null) {
             try {
                 fetcher.addService(name, service);
+                return;
             } catch (RemoteException e) {
-                e.printStackTrace();
+                fetcher = reconnect();
+                if (fetcher != null) {
+                    try {
+                        fetcher.addService(name, service);
+                        return;
+                    } catch (RemoteException retryErr) {
+                        VLog.e(TAG, "addService(%s) retry failed: %s", name, retryErr.getMessage());
+                    }
+                }
             }
         }
-
     }
 
     public static void removeService(String name) {
@@ -119,8 +189,17 @@ public class ServiceManagerNative {
         if (fetcher != null) {
             try {
                 fetcher.removeService(name);
+                return;
             } catch (RemoteException e) {
-                e.printStackTrace();
+                fetcher = reconnect();
+                if (fetcher != null) {
+                    try {
+                        fetcher.removeService(name);
+                        return;
+                    } catch (RemoteException retryErr) {
+                        VLog.e(TAG, "removeService(%s) retry failed: %s", name, retryErr.getMessage());
+                    }
+                }
             }
         }
     }

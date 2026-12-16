@@ -60,7 +60,7 @@ public class VApp extends MultiDexApplication {
             SandXposed.init();
         } catch (Throwable e) {
             com.lody.virtual.helper.Diagnostics.record(
-                    com.lody.virtual.helper.Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED,
+                    com.lody.virtual.helper.Diagnostics.XPOSED_FRAMEWORK_INITIALIZATION_FAILED,
                     "SandXposed.init threw during attachBaseContext", e);
         }
         mPreferences = base.getSharedPreferences("va", Context.MODE_PRIVATE);

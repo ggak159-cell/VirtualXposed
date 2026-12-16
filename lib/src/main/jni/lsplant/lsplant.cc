@@ -104,6 +104,8 @@ jfieldID class_access_flags = nullptr;
 jmethodID dex_file_init_with_cl = nullptr;
 jmethodID dex_file_init = nullptr;
 jmethodID load_class = nullptr;
+jmethodID in_memory_dex_cl_init = nullptr;
+jmethodID cl_load_class = nullptr;
 jmethodID set_accessible = nullptr;
 jclass executable = nullptr;
 
@@ -116,7 +118,33 @@ jmethodID path_class_loader_init = nullptr;
 constexpr auto kInternalMethods = std::make_tuple(
     &method_get_name, &method_get_declaring_class, &class_get_name, &class_get_class_loader,
     &class_get_declared_constructors, &dex_file_init, &dex_file_init_with_cl, &load_class,
-    &set_accessible, &method_get_parameter_types, &method_get_return_type, &path_class_loader_init);
+    &in_memory_dex_cl_init, &cl_load_class, &set_accessible, &method_get_parameter_types,
+    &method_get_return_type, &path_class_loader_init);
+
+inline jmethodID FindOptionalMethodID(JNIEnv *env, jclass clazz, const char *name,
+                                      const char *sig) {
+    if (!env || !clazz) {
+        return nullptr;
+    }
+    jmethodID mid = env->GetMethodID(clazz, name, sig);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        mid = nullptr;
+    }
+    return mid;
+}
+
+inline jclass FindOptionalClass(JNIEnv *env, const char *name) {
+    if (!env || !name) {
+        return nullptr;
+    }
+    jclass cls = env->FindClass(name);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        cls = nullptr;
+    }
+    return cls;
+}
 
 std::string generated_class_name;
 std::string generated_source_name;
@@ -229,28 +257,53 @@ bool InitJNI(JNIEnv *env) {
         LOGE("Failed to find PathClassLoader.<init>");
         return false;
     }
-    auto dex_file_class = JNI_FindClass(env, "dalvik/system/DexFile");
-    if (!dex_file_class) {
-        LOGE("Failed to find DexFile");
+    dex_file_init_with_cl = nullptr;
+    dex_file_init = nullptr;
+    load_class = nullptr;
+    in_memory_dex_cl_init = nullptr;
+    cl_load_class = nullptr;
+
+    auto dex_file_class = ScopedLocalRef(env, FindOptionalClass(env, "dalvik/system/DexFile"));
+    if (dex_file_class) {
+        if (sdk_int >= kSdkQ) {
+            dex_file_init_with_cl = FindOptionalMethodID(
+                env, dex_file_class.get(), "<init>",
+                "([Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;[Ldalvik/system/DexPathList$Element;)V");
+        } else if (sdk_int >= kSdkOreo) {
+            dex_file_init = FindOptionalMethodID(
+                env, dex_file_class.get(), "<init>", "(Ljava/nio/ByteBuffer;)V");
+        }
+        load_class = FindOptionalMethodID(
+            env, dex_file_class.get(), "loadClass",
+            "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljava/lang/Class;");
+    }
+
+    if (sdk_int >= kSdkOreo) {
+        auto in_mem_cl_class =
+            ScopedLocalRef(env, FindOptionalClass(env, "dalvik/system/InMemoryDexClassLoader"));
+        auto cl_class = ScopedLocalRef(env, FindOptionalClass(env, "java/lang/ClassLoader"));
+        if (in_mem_cl_class && cl_class) {
+            in_memory_dex_cl_init = FindOptionalMethodID(
+                env, in_mem_cl_class.get(), "<init>",
+                "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V");
+            cl_load_class = FindOptionalMethodID(
+                env, cl_class.get(), "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;");
+        }
+    }
+
+    bool has_dex_file_path =
+        dex_file_class && load_class &&
+        (sdk_int < kSdkOreo || dex_file_init_with_cl != nullptr || dex_file_init != nullptr);
+    bool has_in_memory_cl_path =
+        sdk_int >= kSdkOreo && in_memory_dex_cl_init != nullptr && cl_load_class != nullptr;
+
+    if (!has_dex_file_path && !has_in_memory_cl_path) {
+        LOGE("Failed to find DexFile.<init> or InMemoryDexClassLoader fallback on API %d", sdk_int);
         return false;
     }
-    if (sdk_int >= kSdkQ) {
-        dex_file_init_with_cl = JNI_GetMethodID(
-            env, dex_file_class, "<init>",
-            "([Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;[Ldalvik/system/DexPathList$Element;)V");
-    } else if (sdk_int >= kSdkOreo) {
-        dex_file_init = JNI_GetMethodID(env, dex_file_class, "<init>", "(Ljava/nio/ByteBuffer;)V");
-    }
-    if (sdk_int >= kSdkOreo && !dex_file_init_with_cl && !dex_file_init) {
-        LOGE("Failed to find DexFile.<init>");
-        return false;
-    }
-    if (load_class =
-            JNI_GetMethodID(env, dex_file_class, "loadClass",
-                            "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljava/lang/Class;");
-        !load_class) {
-        LOGE("Failed to find a suitable way to load class");
-        return false;
+    if (!has_dex_file_path && has_in_memory_cl_path) {
+        LOGI("Using InMemoryDexClassLoader for dynamic hooker dex loading on API %d", sdk_int);
     }
     auto accessible_object = JNI_FindClass(env, "java/lang/reflect/AccessibleObject");
     if (!accessible_object) {
@@ -447,18 +500,58 @@ std::tuple<jclass, jfieldID, jmethodID, jmethodID> BuildDex(JNIEnv *env, jobject
 
     ScopedLocalRef<jobject> java_dex_file{nullptr};
 
-    if (auto dex_file_class = JNI_FindClass(env, "dalvik/system/DexFile"); dex_file_init_with_cl) {
-        java_dex_file = JNI_NewObject(
-            env, dex_file_class, dex_file_init_with_cl,
-            JNI_NewObjectArray(
-                env, 1, JNI_FindClass(env, "java/nio/ByteBuffer"),
-                JNI_NewDirectByteBuffer(env, const_cast<void *>(image.ptr()), image.size())),
-            nullptr, nullptr);
-    } else if (dex_file_init) {
-        java_dex_file = JNI_NewObject(
-            env, dex_file_class, dex_file_init,
-            JNI_NewDirectByteBuffer(env, const_cast<void *>(image.ptr()), image.size()));
-    } else {
+    if (dex_file_init_with_cl || dex_file_init) {
+        if (auto dex_file_class = JNI_FindClass(env, "dalvik/system/DexFile"); dex_file_class) {
+            if (dex_file_init_with_cl) {
+                java_dex_file = JNI_NewObject(
+                    env, dex_file_class, dex_file_init_with_cl,
+                    JNI_NewObjectArray(
+                        env, 1, JNI_FindClass(env, "java/nio/ByteBuffer"),
+                        JNI_NewDirectByteBuffer(env, const_cast<void *>(image.ptr()), image.size())),
+                    nullptr, nullptr);
+            } else {
+                java_dex_file = JNI_NewObject(
+                    env, dex_file_class, dex_file_init,
+                    JNI_NewDirectByteBuffer(env, const_cast<void *>(image.ptr()), image.size()));
+            }
+        }
+        if (auto path_class_loader = JNI_FindClass(env, "dalvik/system/PathClassLoader");
+            java_dex_file && path_class_loader && load_class) {
+            auto my_cl = JNI_NewObject(env, path_class_loader, path_class_loader_init,
+                                       JNI_NewStringUTF(env, "."), class_loader);
+            if (my_cl) {
+                target_class =
+                    JNI_Cast<jclass>(
+                        JNI_CallObjectMethod(env, java_dex_file, load_class,
+                                             JNI_NewStringUTF(env, generated_class_name.data()), my_cl))
+                        .release();
+            }
+        }
+    }
+
+    if (!target_class && in_memory_dex_cl_init && cl_load_class) {
+        if (auto in_mem_cl_class = JNI_FindClass(env, "dalvik/system/InMemoryDexClassLoader");
+            in_mem_cl_class) {
+            auto dex_buffer =
+                JNI_NewDirectByteBuffer(env, const_cast<void *>(image.ptr()), image.size());
+            auto my_cl = JNI_NewObject(env, in_mem_cl_class, in_memory_dex_cl_init, dex_buffer,
+                                       class_loader);
+            if (my_cl) {
+                std::string binary_name = generated_class_name;
+                for (char &ch : binary_name) {
+                    if (ch == '/') ch = '.';
+                }
+                target_class =
+                    JNI_Cast<jclass>(
+                        JNI_CallObjectMethod(env, my_cl, cl_load_class,
+                                             JNI_NewStringUTF(env, binary_name.c_str())))
+                        .release();
+            }
+        }
+    }
+
+    if (!target_class && !dex_file_init_with_cl && !dex_file_init &&
+        GetAndroidApiLevel() < kSdkOreo) {
         void *target =
             mmap(nullptr, image.size(), PROT_WRITE | PROT_READ, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
         ::memcpy(target, image.ptr(), image.size());
@@ -470,19 +563,20 @@ std::tuple<jclass, jfieldID, jmethodID, jmethodID> BuildDex(JNIEnv *env, jobject
         if (!dex) {
             LOGE("Failed to open memory dex: %s", err_msg.data());
         } else {
-            java_dex_file = ScopedLocalRef(env, dex ? dex->ToJavaDexFile(env) : nullptr);
+            java_dex_file = ScopedLocalRef(env, dex->ToJavaDexFile(env));
         }
-    }
-
-    if (auto path_class_loader = JNI_FindClass(env, "dalvik/system/PathClassLoader");
-        java_dex_file) {
-        auto my_cl = JNI_NewObject(env, path_class_loader, path_class_loader_init,
-                                   JNI_NewStringUTF(env, "."), class_loader);
-        target_class =
-            JNI_Cast<jclass>(
-                JNI_CallObjectMethod(env, java_dex_file, load_class,
-                                     JNI_NewStringUTF(env, generated_class_name.data()), my_cl))
-                .release();
+        if (auto path_class_loader = JNI_FindClass(env, "dalvik/system/PathClassLoader");
+            java_dex_file && path_class_loader && load_class) {
+            auto my_cl = JNI_NewObject(env, path_class_loader, path_class_loader_init,
+                                       JNI_NewStringUTF(env, "."), class_loader);
+            if (my_cl) {
+                target_class =
+                    JNI_Cast<jclass>(
+                        JNI_CallObjectMethod(env, java_dex_file, load_class,
+                                             JNI_NewStringUTF(env, generated_class_name.data()), my_cl))
+                        .release();
+            }
+        }
     }
 
     if (target_class) {

@@ -6,8 +6,10 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -32,6 +34,8 @@ std::atomic<bool> g_init_attempted{false};
 std::atomic<bool> g_init_succeeded{false};
 std::string g_last_error;
 std::vector<std::string> g_missing_symbols;
+std::atomic<int> g_hook_failures{0};
+std::atomic<int> g_last_mprotect_errno{0};
 
 constexpr uintptr_t AlignDown(uintptr_t x, uintptr_t n) {
     return x & ~(n - 1);
@@ -52,21 +56,30 @@ bool MakeRangeRwx(void *addr, size_t len) {
     if (end <= start) {
         end = start + page_size;
     }
-    return ::mprotect(reinterpret_cast<void *>(start), end - start,
-                      PROT_READ | PROT_WRITE | PROT_EXEC) == 0;
+    if (::mprotect(reinterpret_cast<void *>(start), end - start,
+                   PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        g_last_mprotect_errno.store(errno, std::memory_order_release);
+        return false;
+    }
+    return true;
 }
 
 void *InlineHooker(void *target, void *hooker) {
     if (!target || !hooker) {
+        g_hook_failures.fetch_add(1, std::memory_order_relaxed);
         return nullptr;
     }
     long page_size_long = sysconf(_SC_PAGESIZE);
     size_t page_size = page_size_long > 0 ? static_cast<size_t>(page_size_long) : 4096U;
     MakeRangeRwx(target, page_size);
     dobby_dummy_func_t origin_call = nullptr;
-    if (DobbyHook(target, reinterpret_cast<dobby_dummy_func_t>(hooker), &origin_call) == 0) {
+    int status = DobbyHook(target, reinterpret_cast<dobby_dummy_func_t>(hooker), &origin_call);
+    if (status == 0 && origin_call != nullptr) {
         return reinterpret_cast<void *>(origin_call);
     }
+    g_hook_failures.fetch_add(1, std::memory_order_relaxed);
+    VX_LOGW("DobbyHook failed for target=%p status=%d mprotect_errno=%d",
+            target, status, g_last_mprotect_errno.load(std::memory_order_acquire));
     return nullptr;
 }
 
@@ -99,6 +112,42 @@ const char *GetCompileTimeAbi() {
 #endif
 }
 
+bool TryDisableHiddenApiEnforcement(void *art_handle) {
+    int sdk_int = QueryDeviceApiLevel();
+    if (sdk_int > 0 && sdk_int < 28) {
+        return true;
+    }
+    if (!art_handle) {
+        return false;
+    }
+    void **runtime_instance_ptr = reinterpret_cast<void **>(
+        xdl_sym(art_handle, "_ZN3art7Runtime9instance_E", nullptr));
+    if (!runtime_instance_ptr) {
+        runtime_instance_ptr = reinterpret_cast<void **>(
+            xdl_dsym(art_handle, "_ZN3art7Runtime9instance_E", nullptr));
+    }
+    if (!runtime_instance_ptr || !*runtime_instance_ptr) {
+        return false;
+    }
+    using SetPolicyFn = void (*)(void *, int);
+    SetPolicyFn set_policy = reinterpret_cast<SetPolicyFn>(
+        xdl_sym(art_handle,
+                "_ZN3art7Runtime28SetHiddenApiEnforcementPolicyENS_9hiddenapi17EnforcementPolicyE",
+                nullptr));
+    if (!set_policy) {
+        set_policy = reinterpret_cast<SetPolicyFn>(
+            xdl_dsym(art_handle,
+                     "_ZN3art7Runtime28SetHiddenApiEnforcementPolicyENS_9hiddenapi17EnforcementPolicyE",
+                     nullptr));
+    }
+    if (!set_policy) {
+        return false;
+    }
+    set_policy(*runtime_instance_ptr, 0 /* EnforcementPolicy::kDisabled */);
+    VX_LOGI("Disabled ART hidden API enforcement natively on API %d", sdk_int);
+    return true;
+}
+
 bool InitializeLsplantLocked(JNIEnv *env, int expected_sdk_int) {
     if (g_init_succeeded.load(std::memory_order_acquire)) {
         return true;
@@ -107,6 +156,8 @@ bool InitializeLsplantLocked(JNIEnv *env, int expected_sdk_int) {
     g_init_attempted.store(true, std::memory_order_release);
     g_missing_symbols.clear();
     g_last_error.clear();
+    g_hook_failures.store(0, std::memory_order_release);
+    g_last_mprotect_errno.store(0, std::memory_order_release);
 
     if (!env) {
         g_last_error = "JNIEnv is null";
@@ -129,6 +180,8 @@ bool InitializeLsplantLocked(JNIEnv *env, int expected_sdk_int) {
         VX_LOGE("%s", g_last_error.c_str());
         return false;
     }
+
+    TryDisableHiddenApiEnforcement(art.get());
 
     lsplant::InitInfo init_info{
         .inline_hooker = InlineHooker,
@@ -166,11 +219,22 @@ bool InitializeLsplantLocked(JNIEnv *env, int expected_sdk_int) {
     bool ok = lsplant::Init(env, init_info);
     if (!ok) {
         g_init_succeeded.store(false, std::memory_order_release);
+        int api_to_report = runtime_sdk > 0 ? runtime_sdk : expected_sdk_int;
+        int hook_failures = g_hook_failures.load(std::memory_order_acquire);
+        int mprotect_err = g_last_mprotect_errno.load(std::memory_order_acquire);
         g_last_error = "lsplant::Init failed on API ";
-        g_last_error += std::to_string(runtime_sdk > 0 ? runtime_sdk : expected_sdk_int);
+        g_last_error += std::to_string(api_to_report);
         g_last_error += " (";
         g_last_error += GetCompileTimeAbi();
         g_last_error += ")";
+        if (hook_failures > 0) {
+            g_last_error += "; DobbyHook failed count=" + std::to_string(hook_failures);
+            if (mprotect_err != 0) {
+                g_last_error += " (mprotect errno=" + std::to_string(mprotect_err) + ": ";
+                g_last_error += std::strerror(mprotect_err);
+                g_last_error += ")";
+            }
+        }
         if (!g_missing_symbols.empty()) {
             g_last_error += "; unresolved ART symbols sampled: ";
             size_t limit = g_missing_symbols.size() < 6 ? g_missing_symbols.size() : 6;
@@ -200,6 +264,13 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void * /*reserved*/) {
         return JNI_ERR;
     }
     return JNI_VERSION_1_6;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_lody_virtual_sandxposed_backend_LsplantNative_nativeExemptHiddenApis(JNIEnv *, jclass) {
+    std::lock_guard<std::mutex> lock(g_init_mutex);
+    std::unique_ptr<void, decltype(&xdl_close)> art{xdl_open("libart.so", XDL_DEFAULT), xdl_close};
+    return TryDisableHiddenApiEnforcement(art.get()) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL
@@ -248,10 +319,15 @@ Java_com_lody_virtual_sandxposed_backend_LsplantNative_nativeHookMethod(JNIEnv *
         g_last_error = "nativeHookMethod received null argument";
         return nullptr;
     }
+    g_hook_failures.store(0, std::memory_order_release);
     jobject backup = lsplant::Hook(env, target_method, hooker_object, callback_method);
     if (!backup) {
         std::lock_guard<std::mutex> lock(g_init_mutex);
+        int hook_failures = g_hook_failures.load(std::memory_order_acquire);
         g_last_error = "lsplant::Hook returned null backup method";
+        if (hook_failures > 0) {
+            g_last_error += " (inline hook failures=" + std::to_string(hook_failures) + ")";
+        }
     }
     return backup;
 }

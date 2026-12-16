@@ -82,17 +82,34 @@ import mirror.com.android.internal.R_Hide;
         if (icon == null) {
             return;
         }
-        int type = mirror.android.graphics.drawable.Icon.mType.get(icon);
+        int type;
+        if (Build.VERSION.SDK_INT >= 28) {
+            type = icon.getType();
+        } else if (mirror.android.graphics.drawable.Icon.mType != null) {
+            type = mirror.android.graphics.drawable.Icon.mType.get(icon);
+        } else {
+            return;
+        }
         if (type == mirror.android.graphics.drawable.Icon.TYPE_RESOURCE) {
             if (installed) {
-                mirror.android.graphics.drawable.Icon.mObj1.set(icon, appContext.getResources());
-                mirror.android.graphics.drawable.Icon.mString1.set(icon, appContext.getPackageName());
+                if (mirror.android.graphics.drawable.Icon.mObj1 != null) {
+                    mirror.android.graphics.drawable.Icon.mObj1.set(icon, appContext.getResources());
+                }
+                if (mirror.android.graphics.drawable.Icon.mString1 != null) {
+                    mirror.android.graphics.drawable.Icon.mString1.set(icon, appContext.getPackageName());
+                }
             } else {
                 Drawable drawable = icon.loadDrawable(appContext);
                 Bitmap bitmap = drawableToBitMap(drawable);
-                mirror.android.graphics.drawable.Icon.mObj1.set(icon, bitmap);
-                mirror.android.graphics.drawable.Icon.mString1.set(icon, null);
-                mirror.android.graphics.drawable.Icon.mType.set(icon, mirror.android.graphics.drawable.Icon.TYPE_BITMAP);
+                if (mirror.android.graphics.drawable.Icon.mObj1 != null) {
+                    mirror.android.graphics.drawable.Icon.mObj1.set(icon, bitmap);
+                }
+                if (mirror.android.graphics.drawable.Icon.mString1 != null) {
+                    mirror.android.graphics.drawable.Icon.mString1.set(icon, null);
+                }
+                if (mirror.android.graphics.drawable.Icon.mType != null) {
+                    mirror.android.graphics.drawable.Icon.mType.set(icon, mirror.android.graphics.drawable.Icon.TYPE_BITMAP);
+                }
             }
         }
     }

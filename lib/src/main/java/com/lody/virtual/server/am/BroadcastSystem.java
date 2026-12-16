@@ -217,17 +217,32 @@ public class BroadcastSystem {
     }
 
     void broadcastFinish(PendingResultData res) {
-        synchronized (mBroadcastRecords) {
-            BroadcastRecord record = mBroadcastRecords.remove(res.mToken);
-            if (record == null) {
-                VLog.e(TAG, "Unable to find the BroadcastRecord by token: " + res.mToken);
-            }
+        if (res == null) {
+            return;
         }
-        mTimeoutHandler.removeMessages(0, res.mToken);
-        res.finish();
+        BroadcastRecord record = null;
+        if (res.mToken != null) {
+            synchronized (mBroadcastRecords) {
+                record = mBroadcastRecords.remove(res.mToken);
+                if (record == null) {
+                    VLog.e(TAG, "Unable to find the BroadcastRecord by token: " + res.mToken);
+                }
+            }
+            mTimeoutHandler.removeMessages(0, res.mToken);
+        }
+        if (!res.finish() && record != null && record.pendingResult != null) {
+            record.pendingResult.finishWithRemoteState(res);
+        }
     }
 
     void broadcastSent(int vuid, ActivityInfo receiverInfo, PendingResultData res) {
+        if (res == null) {
+            return;
+        }
+        if (res.mToken == null) {
+            VLog.w(TAG, "Broadcast sent without binder token for " + (receiverInfo != null ? receiverInfo.packageName : "unknown"));
+            return;
+        }
         BroadcastRecord record = new BroadcastRecord(vuid, receiverInfo, res);
         synchronized (mBroadcastRecords) {
             mBroadcastRecords.put(res.mToken, record);
@@ -288,7 +303,7 @@ public class BroadcastSystem {
 
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (mApp.isBooting()) {
+            if (mApp.isBooting() || intent == null) {
                 return;
             }
             if ((intent.getFlags() & FLAG_RECEIVER_REGISTERED_ONLY) != 0 || isInitialStickyBroadcast()) {
@@ -298,9 +313,24 @@ public class BroadcastSystem {
             if (privilegePkg != null && !info.packageName.equals(privilegePkg)) {
                 return;
             }
+            boolean ordered = isOrderedBroadcast();
+            boolean initialSticky = isInitialStickyBroadcast();
             PendingResult result = goAsync();
-            if (!mAMS.handleStaticBroadcast(appId, info, intent, new PendingResultData(result))) {
-                result.finish();
+            try {
+                PendingResultData pendingData = new PendingResultData(result, ordered, initialSticky);
+                if (!mAMS.handleStaticBroadcast(appId, info, intent, pendingData)) {
+                    if (result != null) {
+                        result.finish();
+                    }
+                }
+            } catch (Throwable e) {
+                VLog.e(TAG, "StaticBroadcastReceiver.onReceive failed for " + (info != null ? info.packageName : "unknown") + ": " + e.getMessage());
+                if (result != null) {
+                    try {
+                        result.finish();
+                    } catch (Throwable ignored) {
+                    }
+                }
             }
         }
     }

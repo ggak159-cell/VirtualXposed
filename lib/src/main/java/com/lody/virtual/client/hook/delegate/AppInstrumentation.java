@@ -122,8 +122,10 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
                 if (senderBundle != null) {
                     IBinder cb = BundleCompat.getBinder(senderBundle, "_VA_|_ui_callback_");
                     if (cb != null) {
-                        mPendingUiCallback = cb;
-                        mPendingCallbackPkg = VClientImpl.get().getCurrentPackage();
+                        synchronized (this) {
+                            mPendingUiCallback = cb;
+                            mPendingCallbackPkg = VClientImpl.get().getCurrentPackage();
+                        }
                     }
                 }
             } catch (Throwable ignored) {
@@ -146,6 +148,10 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
                 activity.setRequestedOrientation(info.screenOrientation);
             }
         }
+        String pkg = info != null ? info.packageName : VClientImpl.get().getCurrentPackage();
+        Diagnostics.recordLaunchStage(pkg, VUserHandle.myUserId(),
+                Diagnostics.LaunchStage.ACTIVITY_CREATED, TAG,
+                activity != null ? activity.getClass().getName() : null);
     }
 
     @Override
@@ -182,6 +188,11 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
             super.callActivityOnResume(activity);
             return;
         }
+        String resumedPkg = VClientImpl.get().getCurrentPackage();
+        int userId = VUserHandle.myUserId();
+        Diagnostics.recordLaunchStage(resumedPkg, userId,
+                Diagnostics.LaunchStage.ACTIVITY_RESUMED, TAG,
+                activity != null ? activity.getClass().getName() : null);
         VirtualCore.get().getComponentDelegate().beforeActivityResume(activity);
         VActivityManager.get().onActivityResumed(activity);
         super.callActivityOnResume(activity);
@@ -197,23 +208,31 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
             } catch (Throwable ignored) {
             }
         }
-        if (callbackToken == null) {
-            callbackToken = mPendingUiCallback;
+        synchronized (this) {
+            if (callbackToken == null) {
+                callbackToken = mPendingUiCallback;
+            }
+            if (callbackToken != null && callbackToken == mPendingUiCallback) {
+                mPendingUiCallback = null;
+                mPendingCallbackPkg = null;
+            } else if (callbackToken == mPendingUiCallback) {
+                mPendingUiCallback = null;
+            }
         }
         if (callbackToken != null) {
             try {
                 IUiCallback callback = IUiCallback.Stub.asInterface(callbackToken);
                 if (callback != null) {
-                    String pkg = VClientImpl.get().getCurrentPackage();
+                    String pkg = resumedPkg;
                     if (pkg == null) {
                         pkg = mPendingCallbackPkg;
                     }
                     if (pkg == null && activity != null) {
                         pkg = activity.getPackageName();
                     }
-                    callback.onAppOpened(pkg, VUserHandle.myUserId());
-                    mPendingUiCallback = null;
-                    mPendingCallbackPkg = null;
+                    Diagnostics.recordLaunchStage(pkg, userId,
+                            Diagnostics.LaunchStage.CALLBACK_OPENED, TAG, "onAppOpened");
+                    callback.onAppOpened(pkg, userId);
                 }
             } catch (Throwable t) {
                 t.printStackTrace();

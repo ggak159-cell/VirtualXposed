@@ -8,12 +8,14 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.DeadObjectException;
 import android.os.RemoteException;
 import android.text.TextUtils;
 import android.widget.ImageView;
 import android.widget.TextView;
 
 import com.lody.virtual.client.core.VirtualCore;
+import com.lody.virtual.client.env.DeadServerException;
 import com.lody.virtual.client.ipc.VActivityManager;
 import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.compat.ActivityManagerCompat;
@@ -21,6 +23,7 @@ import com.lody.virtual.remote.InstalledAppInfo;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.virtualapp.R;
 import io.virtualapp.abs.ui.VActivity;
@@ -44,6 +47,7 @@ public class LoadingActivity extends VActivity {
 
     private PackageAppData appModel;
     private EatBeansView loadingView;
+    private final AtomicBoolean mTerminalHandled = new AtomicBoolean(false);
     private volatile boolean mOpened;
     private volatile boolean mDialogShown;
     private String mPackageName;
@@ -54,9 +58,54 @@ public class LoadingActivity extends VActivity {
         if (context == null) {
             return;
         }
-        List<ResolveInfo> launchActivities = VirtualCore.get().getLaunchActivities(packageName, userId);
+        List<ResolveInfo> launchActivities;
+        try {
+            launchActivities = VirtualCore.get().getLaunchActivities(packageName, userId);
+        } catch (DeadServerException dse) {
+            Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                    Diagnostics.SERVER_CONNECTION_LOST, "LoadingActivity",
+                    packageName, userId,
+                    "Virtual server connection lost before resolving launcher for " + packageName, dse);
+            showLaunchFailureBeforeActivity(context, packageName, userId,
+                    Diagnostics.SERVER_CONNECTION_LOST, rec.toString());
+            return;
+        }
         if (launchActivities == null || launchActivities.isEmpty()) {
-            InstalledAppInfo installed = VirtualCore.get().getInstalledAppInfo(packageName, 0);
+            InstalledAppInfo installed = null;
+            try {
+                installed = VirtualCore.get().getInstalledAppInfo(packageName, 0);
+            } catch (DeadServerException dse) {
+                Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                        Diagnostics.SERVER_CONNECTION_LOST, "LoadingActivity",
+                        packageName, userId,
+                        "Virtual server connection lost while checking installed info for " + packageName, dse);
+                showLaunchFailureBeforeActivity(context, packageName, userId,
+                        Diagnostics.SERVER_CONNECTION_LOST, rec.toString());
+                return;
+            }
+            if (installed != null) {
+                try {
+                    com.lody.virtual.helper.SystemAppCompatibility.CompatibilityReport compat =
+                            com.lody.virtual.helper.SystemAppCompatibility.checkVirtualPackage(
+                                    packageName, userId, context.getPackageManager());
+                    if (compat != null && !compat.supported) {
+                        String detail = compat.formatDiagnosticMessage();
+                        Diagnostics.recordForPackage(Diagnostics.SYSTEM_APP_UNSUPPORTED, "LoadingActivity",
+                                packageName, userId, compat.summary, detail);
+                        showLaunchFailureBeforeActivity(context, packageName, userId,
+                                Diagnostics.SYSTEM_APP_UNSUPPORTED, detail);
+                        return;
+                    }
+                } catch (DeadServerException dse) {
+                    Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                            Diagnostics.SERVER_CONNECTION_LOST, "LoadingActivity",
+                            packageName, userId,
+                            "Virtual server connection lost during compatibility check for " + packageName, dse);
+                    showLaunchFailureBeforeActivity(context, packageName, userId,
+                            Diagnostics.SERVER_CONNECTION_LOST, rec.toString());
+                    return;
+                }
+            }
             String detail = installed == null
                     ? ("Package " + packageName + " is not installed in the virtual environment.")
                     : ("No launchable ACTION_MAIN activity was resolved in the virtual PackageManager for " + packageName + ".");
@@ -241,22 +290,23 @@ public class LoadingActivity extends VActivity {
         final int launchUserId = mUserId;
         final String launchPkg = mPackageName;
         mTimeoutRunnable = () -> {
-            if (mOpened || mDialogShown || isFinishing()) {
+            if (mTerminalHandled.get() || isFinishing()) {
                 return;
             }
             VUiKit.defer().when(() -> resolveLaunchFailureInfo(launchPkg, launchUserId))
                     .done(info -> {
-                        if (!mOpened && !mDialogShown && !isFinishing()) {
+                        if (!mTerminalHandled.get() && !isFinishing()) {
                             String timeoutMsg = getString(R.string.open_app_timeout_detail, displayName, info.detail);
                             showDetailedErrorDialog(info.code, timeoutMsg);
                         }
                     })
                     .fail(err -> {
-                        if (!mOpened && !mDialogShown && !isFinishing()) {
-                            Diagnostics.DiagnosticRecord local = Diagnostics.getLastErrorForPackage(launchPkg);
-                            String code = local != null ? local.code : Diagnostics.VIRTUAL_PROCESS_START_FAILED;
-                            String text = local != null ? local.toString() : "No diagnostic error recorded before timeout.";
-                            showDetailedErrorDialog(code, getString(R.string.open_app_timeout_detail, displayName, text));
+                        if (!mTerminalHandled.get() && !isFinishing()) {
+                            LaunchFailureInfo fallbackInfo = classifyThrowable(launchPkg, launchUserId, err);
+                            showDetailedErrorDialog(
+                                    fallbackInfo.code,
+                                    getString(R.string.open_app_timeout_detail, displayName, fallbackInfo.detail)
+                            );
                         }
                     });
         };
@@ -274,12 +324,13 @@ public class LoadingActivity extends VActivity {
             }
             return VActivityManager.get().prepareStartActivity(intent, launchUserId);
         }).done(prepared -> {
-            if (isFinishing() || mDialogShown) {
+            if (isFinishing() || mTerminalHandled.get()) {
                 return;
             }
             if (prepared == null) {
-                String msg = "prepareStartActivity returned a null Bundle for " + launchPkg;
-                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "LoadingActivity", msg, (String) null);
+                String msg = withTimeline("prepareStartActivity returned a null Bundle for " + launchPkg, launchPkg, launchUserId, null);
+                Diagnostics.recordForPackage(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "LoadingActivity",
+                        launchPkg, launchUserId, msg, (String) null);
                 showDetailedErrorDialog(Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
                 return;
             }
@@ -288,13 +339,14 @@ public class LoadingActivity extends VActivity {
             Intent stubIntent = getParcelableFromBundleSafe(prepared, "stubIntent", Intent.class);
             String errCode = prepared.getString(Diagnostics.EXTRA_ERROR_CODE);
             String errMsg = prepared.getString(Diagnostics.EXTRA_ERROR_MESSAGE);
+            String timeline = prepared.getString(Diagnostics.EXTRA_TIMELINE);
 
             if (resCode < 0) {
                 String resolvedCode = !TextUtils.isEmpty(errCode) ? errCode : Diagnostics.STUB_ACTIVITY_FAILED;
-                String resolvedMsg = !TextUtils.isEmpty(errMsg)
+                String baseMsg = !TextUtils.isEmpty(errMsg)
                         ? errMsg
-                        : buildDiagnosticSummary(resolvedCode, "Activity launch failed with result code " + resCode);
-                showDetailedErrorDialog(resolvedCode, resolvedMsg);
+                        : buildDiagnosticSummary("Activity launch failed with result code " + resCode);
+                showDetailedErrorDialog(resolvedCode, withTimeline(baseMsg, launchPkg, launchUserId, timeline));
                 return;
             }
 
@@ -302,28 +354,29 @@ public class LoadingActivity extends VActivity {
                 try {
                     startActivity(stubIntent);
                 } catch (Throwable t) {
-                    Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "LoadingActivity",
-                            "Executing fallback stubIntent failed for " + launchPkg, t);
+                    Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                            Diagnostics.STUB_ACTIVITY_FAILED, "LoadingActivity",
+                            launchPkg, launchUserId,
+                            "Executing stubIntent failed for " + launchPkg, t);
                     showDetailedErrorDialog(Diagnostics.STUB_ACTIVITY_FAILED,
-                            "Failed to launch stub activity: " + t.getClass().getSimpleName() + " - " + t.getMessage());
+                            withTimeline(rec.toString(), launchPkg, launchUserId, timeline));
                 }
                 return;
             }
 
             if (movedToFront || resCode == ActivityManagerCompat.START_TASK_TO_FRONT) {
-                mOpened = true;
-                finish();
+                if (mTerminalHandled.compareAndSet(false, true)) {
+                    mOpened = true;
+                    cancelTimeout();
+                    finish();
+                }
             }
         }).fail(err -> {
-            if (isFinishing() || mDialogShown) {
+            if (isFinishing() || mTerminalHandled.get()) {
                 return;
             }
-            Diagnostics.record(Diagnostics.STUB_ACTIVITY_FAILED, "LoadingActivity",
-                    "Async prepareStartActivity rejected for " + launchPkg, err);
-            String msg = err != null && !TextUtils.isEmpty(err.getMessage())
-                    ? (err.getClass().getSimpleName() + ": " + err.getMessage())
-                    : buildDiagnosticSummary(Diagnostics.STUB_ACTIVITY_FAILED, "Unexpected error while starting cloned app.");
-            showDetailedErrorDialog(Diagnostics.STUB_ACTIVITY_FAILED, msg);
+            LaunchFailureInfo failure = classifyThrowable(launchPkg, launchUserId, err);
+            showDetailedErrorDialog(failure.code, failure.detail);
         });
     }
 
@@ -337,24 +390,95 @@ public class LoadingActivity extends VActivity {
         }
     }
 
+    private LaunchFailureInfo classifyThrowable(String pkg, int userId, Throwable err) {
+        if (isBinderDeath(err)) {
+            Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                    Diagnostics.SERVER_CONNECTION_LOST, "LoadingActivity",
+                    pkg, userId,
+                    "Lost virtual server Binder while starting " + pkg, err);
+            return new LaunchFailureInfo(
+                    Diagnostics.SERVER_CONNECTION_LOST,
+                    withTimeline(rec.toString(), pkg, userId, null)
+            );
+        }
+        Diagnostics.DiagnosticRecord local = Diagnostics.getLastErrorForPackage(pkg);
+        if (err != null) {
+            Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                    Diagnostics.STUB_ACTIVITY_FAILED, "LoadingActivity",
+                    pkg, userId,
+                    "Async launch preparation failed for " + pkg, err);
+            return new LaunchFailureInfo(
+                    rec.code,
+                    withTimeline(rec.toString(), pkg, userId, null)
+            );
+        }
+        if (local != null) {
+            return new LaunchFailureInfo(local.code, withTimeline(local.toString(), pkg, userId, null));
+        }
+        return new LaunchFailureInfo(
+                Diagnostics.VIRTUAL_PROCESS_START_FAILED,
+                withTimeline("No diagnostic error recorded before failure.", pkg, userId, null)
+        );
+    }
+
+    private static boolean isBinderDeath(Throwable t) {
+        Throwable cur = t;
+        int depth = 0;
+        while (cur != null && depth < 10) {
+            if (cur instanceof DeadServerException
+                    || cur instanceof DeadObjectException
+                    || cur instanceof RemoteException) {
+                return true;
+            }
+            cur = cur.getCause();
+            depth++;
+        }
+        return false;
+    }
+
     private LaunchFailureInfo resolveLaunchFailureInfo(String pkg, int userId) {
+        String remoteTimeline = null;
         try {
             Bundle remote = VActivityManager.get().getLastLaunchDiagnostic(pkg, userId);
             if (remote != null) {
+                remoteTimeline = remote.getString(Diagnostics.EXTRA_TIMELINE);
                 String remoteCode = remote.getString(Diagnostics.EXTRA_ERROR_CODE);
                 String remoteMsg = remote.getString(Diagnostics.EXTRA_ERROR_MESSAGE);
                 if (!TextUtils.isEmpty(remoteMsg)) {
                     return new LaunchFailureInfo(
                             !TextUtils.isEmpty(remoteCode) ? remoteCode : Diagnostics.VIRTUAL_PROCESS_START_FAILED,
-                            remoteMsg
+                            withTimeline(remoteMsg, pkg, userId, remoteTimeline)
                     );
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            if (isBinderDeath(err)) {
+                Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                        Diagnostics.SERVER_CONNECTION_LOST, "LoadingActivity",
+                        pkg, userId,
+                        "Virtual server Binder died while inspecting timeout diagnostics for " + pkg, err);
+                return new LaunchFailureInfo(
+                        Diagnostics.SERVER_CONNECTION_LOST,
+                        withTimeline(rec.toString(), pkg, userId, remoteTimeline)
+                );
+            }
         }
         Diagnostics.DiagnosticRecord local = Diagnostics.getLastErrorForPackage(pkg);
         if (local != null) {
-            return new LaunchFailureInfo(local.code, local.toString());
+            return new LaunchFailureInfo(local.code, withTimeline(local.toString(), pkg, userId, remoteTimeline));
+        }
+        Diagnostics.LaunchTimeline timelineObj = Diagnostics.getLaunchTimeline(pkg, userId);
+        if (timelineObj != null && timelineObj.getLastEvent() != null) {
+            return new LaunchFailureInfo(
+                    Diagnostics.VIRTUAL_PROCESS_START_FAILED,
+                    withTimeline("Last stage: " + timelineObj.getLastEvent().toString(), pkg, userId, remoteTimeline)
+            );
+        }
+        if (!TextUtils.isEmpty(remoteTimeline)) {
+            return new LaunchFailureInfo(
+                    Diagnostics.VIRTUAL_PROCESS_START_FAILED,
+                    "Timeline: " + remoteTimeline
+            );
         }
         return new LaunchFailureInfo(
                 Diagnostics.VIRTUAL_PROCESS_START_FAILED,
@@ -362,11 +486,21 @@ public class LoadingActivity extends VActivity {
         );
     }
 
-    private String buildDiagnosticSummary(String code, String fallback) {
-        Diagnostics.DiagnosticRecord rec = Diagnostics.getLastErrorForPackage(mPackageName);
-        if (rec == null) {
-            rec = Diagnostics.getLastError(code);
+    private String withTimeline(String message, String pkg, int userId, String remoteTimeline) {
+        String timeline = !TextUtils.isEmpty(remoteTimeline)
+                ? remoteTimeline
+                : Diagnostics.formatLaunchTimelineSummary(pkg, userId);
+        if (TextUtils.isEmpty(timeline)) {
+            return message;
         }
+        if (!TextUtils.isEmpty(message) && message.contains(timeline)) {
+            return message;
+        }
+        return (TextUtils.isEmpty(message) ? "" : message + "\n") + "Timeline: " + timeline;
+    }
+
+    private String buildDiagnosticSummary(String fallback) {
+        Diagnostics.DiagnosticRecord rec = Diagnostics.getLastErrorForPackage(mPackageName);
         return rec != null ? rec.toString() : fallback;
     }
 
@@ -378,10 +512,13 @@ public class LoadingActivity extends VActivity {
     }
 
     private void showDetailedErrorDialog(String code, String detail) {
-        if (isFinishing() || mDialogShown) {
+        if (isFinishing()) {
             return;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && isDestroyed()) {
+            return;
+        }
+        if (!mTerminalHandled.compareAndSet(false, true)) {
             return;
         }
         cancelTimeout();
@@ -391,7 +528,9 @@ public class LoadingActivity extends VActivity {
         }
         String safeCode = !TextUtils.isEmpty(code) ? code : Diagnostics.STUB_ACTIVITY_FAILED;
         String safePkg = !TextUtils.isEmpty(mPackageName) ? mPackageName : "unknown";
-        String safeDetail = !TextUtils.isEmpty(detail) ? detail : buildDiagnosticSummary(safeCode, "Unknown launch failure.");
+        String safeDetail = !TextUtils.isEmpty(detail)
+                ? detail
+                : buildDiagnosticSummary("Unknown launch failure.");
         String message = getString(R.string.open_app_failed_detail, safeCode, safePkg, mUserId, safeDetail);
         new AlertDialog.Builder(this)
                 .setTitle(R.string.open_app_failed)
@@ -405,6 +544,9 @@ public class LoadingActivity extends VActivity {
 
         @Override
         public void onAppOpened(String packageName, int userId) throws RemoteException {
+            if (!mTerminalHandled.compareAndSet(false, true)) {
+                return;
+            }
             mOpened = true;
             cancelTimeout();
             runOnUiThread(() -> {
@@ -419,7 +561,7 @@ public class LoadingActivity extends VActivity {
         public void onAppLaunchFailed(String packageName, int userId, String errorCode, String detail) throws RemoteException {
             runOnUiThread(() -> {
                 if (!mOpened && !isFinishing() && !mDialogShown) {
-                    showDetailedErrorDialog(errorCode, detail);
+                    showDetailedErrorDialog(errorCode, withTimeline(detail, packageName, userId, null));
                 }
             });
         }

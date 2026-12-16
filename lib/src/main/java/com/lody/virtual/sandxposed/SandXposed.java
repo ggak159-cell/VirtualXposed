@@ -103,7 +103,7 @@ public class SandXposed {
             sLastFailureReason = "PendingHookHandler unavailable: " + e.getMessage();
             Log.w(TAG, sLastFailureReason);
             SubsystemState.markFailed(Subsystem.XPOSED_MODULE_LOADING, backend.getId(), sLastFailureReason);
-            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, TAG, sLastFailureReason, e);
+            Diagnostics.record(Diagnostics.XPOSED_FRAMEWORK_INITIALIZATION_FAILED, TAG, sLastFailureReason, e);
             return;
         }
 
@@ -131,7 +131,8 @@ public class SandXposed {
             sLastFailureReason = "injectXposedModule failed: " + throwable.getMessage();
             Log.w(TAG, sLastFailureReason, throwable);
             SubsystemState.markFailed(Subsystem.XPOSED_MODULE_LOADING, backend.getId(), sLastFailureReason);
-            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, TAG, sLastFailureReason, throwable);
+            Diagnostics.recordForPackage(Diagnostics.XPOSED_FRAMEWORK_INITIALIZATION_FAILED, TAG,
+                    packageName, -1, sLastFailureReason, throwable);
         }
     }
 }

@@ -10,17 +10,20 @@ import android.content.ServiceConnection;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ProviderInfo;
 import android.os.Bundle;
+import android.os.DeadObjectException;
 import android.os.IBinder;
 import android.os.IInterface;
 import android.os.RemoteException;
 
 import com.lody.virtual.client.core.VirtualCore;
+import com.lody.virtual.client.env.DeadServerException;
 import com.lody.virtual.client.env.VirtualRuntime;
 import com.lody.virtual.client.hook.secondary.ServiceConnectionDelegate;
 import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.compat.ActivityManagerCompat;
 import com.lody.virtual.helper.ipcbus.IPCSingleton;
 import com.lody.virtual.helper.utils.ComponentUtils;
+import com.lody.virtual.helper.utils.VLog;
 import com.lody.virtual.os.VUserHandle;
 import com.lody.virtual.remote.AppTaskInfo;
 import com.lody.virtual.remote.BadgerInfo;
@@ -41,9 +44,10 @@ import mirror.android.content.ContentProviderNative;
  */
 public class VActivityManager {
 
+    private static final String TAG = VActivityManager.class.getSimpleName();
     private static final VActivityManager sAM = new VActivityManager();
     private final Map<IBinder, ActivityClientRecord> mActivities = new HashMap<IBinder, ActivityClientRecord>(6);
-    private IPCSingleton<IActivityManager> singleton = new IPCSingleton<>(IActivityManager.class);
+    private volatile IPCSingleton<IActivityManager> singleton = new IPCSingleton<>(IActivityManager.class);
 
     public static VActivityManager get() {
         return sAM;
@@ -53,21 +57,93 @@ public class VActivityManager {
         return singleton.get();
     }
 
+    public void invalidateProxy() {
+        singleton.invalidate();
+    }
 
-    public int startActivity(Intent intent, ActivityInfo info, IBinder resultTo, Bundle options, String resultWho, int requestCode, int userId) {
+    public void setSingletonForTesting(IPCSingleton<IActivityManager> customSingleton) {
+        singleton = customSingleton != null ? customSingleton : new IPCSingleton<>(IActivityManager.class);
+    }
+
+    public void resetSingleton() {
+        singleton = new IPCSingleton<>(IActivityManager.class);
+    }
+
+    private interface RemoteCall<T> {
+        T call(IActivityManager service) throws RemoteException;
+    }
+
+    private IActivityManager reconnectAndGetService() {
+        singleton.invalidate();
+        ServiceManagerNative.reconnect();
+        return singleton.get();
+    }
+
+    private <T> T callWithReconnect(String opName, RemoteCall<T> call, boolean crashOnFailure, T fallbackValue) {
+        IActivityManager service = getService();
+        if (service == null) {
+            service = reconnectAndGetService();
+        }
+        if (service == null) {
+            RemoteException unavailable = new DeadObjectException("Virtual server (" + opName + ") unavailable");
+            if (crashOnFailure) {
+                return VirtualRuntime.crash(unavailable);
+            }
+            return fallbackValue;
+        }
         try {
-            return getService().startActivity(intent, info, resultTo, options, resultWho, requestCode, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
+            return call.call(service);
+        } catch (RemoteException firstError) {
+            VLog.w(TAG, "%s hit %s; invalidating proxy and reconnecting.", opName, firstError.getClass().getSimpleName());
+            IActivityManager recovered = reconnectAndGetService();
+            if (recovered != null) {
+                try {
+                    return call.call(recovered);
+                } catch (RemoteException secondError) {
+                    VLog.e(TAG, "%s retry after reconnect failed: %s", opName, secondError.getMessage());
+                    if (crashOnFailure) {
+                        return VirtualRuntime.crash(secondError);
+                    }
+                    return fallbackValue;
+                }
+            }
+            if (crashOnFailure) {
+                return VirtualRuntime.crash(firstError);
+            }
+            return fallbackValue;
         }
     }
 
-    public int startActivities(Intent[] intents, String[] resolvedTypes, IBinder token, Bundle options, int userId) {
-        try {
-            return getService().startActivities(intents, resolvedTypes, token, options, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
+    private <T> T callThrowingWithReconnect(String opName, RemoteCall<T> call) throws RemoteException {
+        IActivityManager service = getService();
+        if (service == null) {
+            service = reconnectAndGetService();
         }
+        if (service == null) {
+            throw new DeadObjectException("Virtual server (" + opName + ") unavailable");
+        }
+        try {
+            return call.call(service);
+        } catch (RemoteException firstError) {
+            VLog.w(TAG, "%s hit %s; invalidating proxy and reconnecting.", opName, firstError.getClass().getSimpleName());
+            IActivityManager recovered = reconnectAndGetService();
+            if (recovered != null) {
+                return call.call(recovered);
+            }
+            throw firstError;
+        }
+    }
+
+    public int startActivity(Intent intent, ActivityInfo info, IBinder resultTo, Bundle options, String resultWho, int requestCode, int userId) {
+        return callWithReconnect("startActivity",
+                service -> service.startActivity(intent, info, resultTo, options, resultWho, requestCode, userId),
+                true, ActivityManagerCompat.START_ABORTED);
+    }
+
+    public int startActivities(Intent[] intents, String[] resolvedTypes, IBinder token, Bundle options, int userId) {
+        return callWithReconnect("startActivities",
+                service -> service.startActivities(intents, resolvedTypes, token, options, userId),
+                true, ActivityManagerCompat.START_ABORTED);
     }
 
     public int startActivity(Intent intent, int userId) {
@@ -82,39 +158,126 @@ public class VActivityManager {
     }
 
     public Bundle prepareStartActivity(Intent intent, int userId) {
+        String pkg = resolvePackageName(intent);
+        if (pkg != null) {
+            Diagnostics.beginLaunchTimeline(pkg, userId, TAG, "Preparing virtual launch");
+        }
         Bundle res = new Bundle();
         if (userId < 0) {
             String msg = "Invalid virtual userId: " + userId;
-            Diagnostics.record(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "VActivityManager", msg, (String) null);
+            Diagnostics.recordForPackage(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, TAG, pkg, userId, msg, (String) null);
+            Diagnostics.recordLaunchStage(pkg, userId, Diagnostics.LaunchStage.LAUNCH_FAILED, TAG, msg);
             Diagnostics.writeErrorToBundle(res, Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, msg);
             res.putInt("result", ActivityManagerCompat.START_NOT_CURRENT_USER_ACTIVITY);
             return res;
         }
-        ActivityInfo info = intent != null ? VirtualCore.get().resolveActivityInfo(intent, userId) : null;
+        Diagnostics.recordLaunchStage(pkg, userId, Diagnostics.LaunchStage.PM_RESOLVE, TAG, "Resolving launcher ActivityInfo");
+        ActivityInfo info;
+        try {
+            info = intent != null ? VirtualCore.get().resolveActivityInfo(intent, userId) : null;
+        } catch (DeadServerException e) {
+            Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                    Diagnostics.SERVER_CONNECTION_LOST, TAG, pkg, userId,
+                    "Virtual PackageManager connection lost while resolving " + pkg, e);
+            Diagnostics.recordLaunchStage(pkg, userId, Diagnostics.LaunchStage.LAUNCH_FAILED, TAG, rec.toString());
+            Diagnostics.writeErrorToBundle(res, Diagnostics.SERVER_CONNECTION_LOST, rec.toString());
+            res.putInt("result", ActivityManagerCompat.START_ABORTED);
+            return res;
+        }
         if (info == null) {
-            String pkg = intent != null ? intent.getPackage() : null;
-            if (pkg == null && intent != null && intent.getComponent() != null) {
-                pkg = intent.getComponent().getPackageName();
-            }
             String msg = "Unable to resolve launcher ActivityInfo in virtual PM for package=" + pkg + " (userId=" + userId + ")";
-            Diagnostics.record(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, "VActivityManager", msg, (String) null);
+            Diagnostics.recordForPackage(Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, TAG, pkg, userId, msg, (String) null);
+            Diagnostics.recordLaunchStage(pkg, userId, Diagnostics.LaunchStage.LAUNCH_FAILED, TAG, msg);
             Diagnostics.writeErrorToBundle(res, Diagnostics.LAUNCH_ACTIVITY_NOT_FOUND, msg);
             res.putInt("result", ActivityManagerCompat.START_INTENT_NOT_RESOLVED);
             return res;
         }
+        String resolvedPkg = info.packageName != null ? info.packageName : pkg;
         try {
             IActivityManager service = getService();
             if (service == null) {
-                String msg = "Virtual ActivityManager service binder unavailable.";
-                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "VActivityManager", msg, (String) null);
-                Diagnostics.writeErrorToBundle(res, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
+                service = reconnectAndGetService();
+            }
+            if (service == null) {
+                RemoteException unavailable = new DeadObjectException("Virtual ActivityManager service binder unavailable.");
+                Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                        Diagnostics.SERVER_CONNECTION_LOST, TAG, resolvedPkg, userId,
+                        "Virtual server Binder unavailable while starting " + resolvedPkg,
+                        new DeadServerException(unavailable));
+                Diagnostics.recordLaunchStage(resolvedPkg, userId, Diagnostics.LaunchStage.LAUNCH_FAILED, TAG, rec.toString());
+                Diagnostics.writeErrorToBundle(res, Diagnostics.SERVER_CONNECTION_LOST, rec.toString());
                 res.putInt("result", ActivityManagerCompat.START_ABORTED);
                 return res;
             }
-            return service.prepareStartActivity(intent, info, null, null, null, 0, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
+            Bundle result;
+            try {
+                result = service.prepareStartActivity(intent, info, null, null, null, 0, userId);
+            } catch (RemoteException firstError) {
+                VLog.w(TAG, "prepareStartActivity(%s) hit %s; reconnecting server.", resolvedPkg, firstError.getClass().getSimpleName());
+                IActivityManager recovered = reconnectAndGetService();
+                if (recovered != null) {
+                    try {
+                        result = recovered.prepareStartActivity(intent, info, null, null, null, 0, userId);
+                    } catch (RemoteException secondError) {
+                        DeadServerException dse = new DeadServerException(secondError);
+                        Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                                Diagnostics.SERVER_CONNECTION_LOST, TAG, resolvedPkg, userId,
+                                "Virtual server Binder died again after reconnect while launching " + resolvedPkg, dse);
+                        Diagnostics.recordLaunchStage(resolvedPkg, userId, Diagnostics.LaunchStage.LAUNCH_FAILED, TAG, rec.toString());
+                        Diagnostics.writeErrorToBundle(res, Diagnostics.SERVER_CONNECTION_LOST, rec.toString());
+                        appendTimelineIfPresent(res, resolvedPkg, userId);
+                        res.putInt("result", ActivityManagerCompat.START_ABORTED);
+                        return res;
+                    }
+                } else {
+                    DeadServerException dse = new DeadServerException(firstError);
+                    Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                            Diagnostics.SERVER_CONNECTION_LOST, TAG, resolvedPkg, userId,
+                            "Virtual server Binder died and reconnect returned null while launching " + resolvedPkg, dse);
+                    Diagnostics.recordLaunchStage(resolvedPkg, userId, Diagnostics.LaunchStage.LAUNCH_FAILED, TAG, rec.toString());
+                    Diagnostics.writeErrorToBundle(res, Diagnostics.SERVER_CONNECTION_LOST, rec.toString());
+                    appendTimelineIfPresent(res, resolvedPkg, userId);
+                    res.putInt("result", ActivityManagerCompat.START_ABORTED);
+                    return res;
+                }
+            }
+            if (result != null) {
+                appendTimelineIfPresent(result, resolvedPkg, userId);
+            }
+            return result;
+        } catch (DeadServerException dse) {
+            Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                    Diagnostics.SERVER_CONNECTION_LOST, TAG, resolvedPkg, userId,
+                    "Virtual server connection lost while preparing launch for " + resolvedPkg, dse);
+            Diagnostics.recordLaunchStage(resolvedPkg, userId, Diagnostics.LaunchStage.LAUNCH_FAILED, TAG, rec.toString());
+            Diagnostics.writeErrorToBundle(res, Diagnostics.SERVER_CONNECTION_LOST, rec.toString());
+            appendTimelineIfPresent(res, resolvedPkg, userId);
+            res.putInt("result", ActivityManagerCompat.START_ABORTED);
+            return res;
         }
+    }
+
+    private static void appendTimelineIfPresent(Bundle bundle, String pkg, int userId) {
+        if (bundle == null || bundle.containsKey(Diagnostics.EXTRA_TIMELINE)) {
+            return;
+        }
+        String timeline = Diagnostics.formatLaunchTimelineSummary(pkg, userId);
+        if (timeline != null && !timeline.isEmpty()) {
+            bundle.putString(Diagnostics.EXTRA_TIMELINE, timeline);
+        }
+    }
+
+    private static String resolvePackageName(Intent intent) {
+        if (intent == null) {
+            return null;
+        }
+        if (intent.getPackage() != null && !intent.getPackage().isEmpty()) {
+            return intent.getPackage();
+        }
+        if (intent.getComponent() != null) {
+            return intent.getComponent().getPackageName();
+        }
+        return null;
     }
 
     public ActivityClientRecord onActivityCreate(ComponentName component, ComponentName caller, IBinder token, ActivityInfo info, Intent intent, String affinity, int taskId, int launchMode, int flags) {
@@ -125,14 +288,10 @@ public class VActivityManager {
                 mActivities.put(token, r);
             }
         }
-        try {
-            IActivityManager service = getService();
-            if (service != null) {
-                service.onActivityCreated(component, caller, token, intent, affinity, taskId, launchMode, flags);
-            }
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        callWithReconnect("onActivityCreated", service -> {
+            service.onActivityCreated(component, caller, token, intent, affinity, taskId, launchMode, flags);
+            return null;
+        }, false, null);
         return r;
     }
 
@@ -143,16 +302,11 @@ public class VActivityManager {
     }
 
     public void onActivityResumed(Activity activity) {
-        IBinder token = mirror.android.app.Activity.mToken != null ? mirror.android.app.Activity.mToken.get(activity) : null;
-        IActivityManager service = getService();
-        if (service == null) {
-            return;
-        }
-        try {
+        final IBinder token = mirror.android.app.Activity.mToken != null ? mirror.android.app.Activity.mToken.get(activity) : null;
+        callWithReconnect("onActivityResumed", service -> {
             service.onActivityResumed(VUserHandle.myUserId(), token);
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+            return null;
+        }, false, null);
     }
 
     public boolean onActivityDestroy(IBinder token) {
@@ -161,261 +315,209 @@ public class VActivityManager {
                 mActivities.remove(token);
             }
         }
-        try {
-            return getService().onActivityDestroyed(VUserHandle.myUserId(), token);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return Boolean.TRUE.equals(callWithReconnect("onActivityDestroyed",
+                service -> service.onActivityDestroyed(VUserHandle.myUserId(), token),
+                true, false));
     }
 
     public AppTaskInfo getTaskInfo(int taskId) {
-        try {
-            return getService().getTaskInfo(taskId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getTaskInfo",
+                service -> service.getTaskInfo(taskId),
+                true, null);
     }
 
     public ComponentName getCallingActivity(IBinder token) {
-        try {
-            return getService().getCallingActivity(VUserHandle.myUserId(), token);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getCallingActivity",
+                service -> service.getCallingActivity(VUserHandle.myUserId(), token),
+                true, null);
     }
 
     public String getCallingPackage(IBinder token) {
-        try {
-            return getService().getCallingPackage(VUserHandle.myUserId(), token);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getCallingPackage",
+                service -> service.getCallingPackage(VUserHandle.myUserId(), token),
+                true, null);
     }
 
     public String getPackageForToken(IBinder token) {
-        try {
-            return getService().getPackageForToken(VUserHandle.myUserId(), token);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getPackageForToken",
+                service -> service.getPackageForToken(VUserHandle.myUserId(), token),
+                true, null);
     }
 
     public ComponentName getActivityForToken(IBinder token) {
-        try {
-            return getService().getActivityClassForToken(VUserHandle.myUserId(), token);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getActivityClassForToken",
+                service -> service.getActivityClassForToken(VUserHandle.myUserId(), token),
+                true, null);
     }
 
-    public ComponentName startService(IInterface caller, Intent service, String resolvedType, int userId) {
-        try {
-            return getService().startService(caller != null ? caller.asBinder() : null, service, resolvedType, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+    public ComponentName startService(IInterface caller, Intent serviceIntent, String resolvedType, int userId) {
+        final IBinder callerBinder = caller != null ? caller.asBinder() : null;
+        return callWithReconnect("startService",
+                service -> service.startService(callerBinder, serviceIntent, resolvedType, userId),
+                true, null);
     }
 
-    public int stopService(IInterface caller, Intent service, String resolvedType) {
-        try {
-            return getService().stopService(caller != null ? caller.asBinder() : null, service, resolvedType, VUserHandle.myUserId());
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+    public int stopService(IInterface caller, Intent serviceIntent, String resolvedType) {
+        final IBinder callerBinder = caller != null ? caller.asBinder() : null;
+        return callWithReconnect("stopService",
+                service -> service.stopService(callerBinder, serviceIntent, resolvedType, VUserHandle.myUserId()),
+                true, 0);
     }
 
     public boolean stopServiceToken(ComponentName className, IBinder token, int startId) {
-        try {
-            return getService().stopServiceToken(className, token, startId, VUserHandle.myUserId());
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return Boolean.TRUE.equals(callWithReconnect("stopServiceToken",
+                service -> service.stopServiceToken(className, token, startId, VUserHandle.myUserId()),
+                true, false));
     }
 
     public void setServiceForeground(ComponentName className, IBinder token, int id, Notification notification, boolean removeNotification) {
-        try {
-            getService().setServiceForeground(className, token, id, notification,removeNotification,  VUserHandle.myUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        callWithReconnect("setServiceForeground", service -> {
+            service.setServiceForeground(className, token, id, notification, removeNotification, VUserHandle.myUserId());
+            return null;
+        }, false, null);
     }
 
-    public int bindService(Context context, Intent service, ServiceConnection connection, int flags) {
-        try {
-            IServiceConnection conn = ServiceConnectionDelegate.getDelegate(context, connection, flags);
-            return getService().bindService(null, null, service, null, conn, flags, 0);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+    public int bindService(Context context, Intent serviceIntent, ServiceConnection connection, int flags) {
+        final IServiceConnection conn = ServiceConnectionDelegate.getDelegate(context, connection, flags);
+        return callWithReconnect("bindService",
+                service -> service.bindService(null, null, serviceIntent, null, conn, flags, 0),
+                true, 0);
     }
 
     public boolean unbindService(Context context, ServiceConnection connection) {
-        try {
-            IServiceConnection conn = ServiceConnectionDelegate.removeDelegate(context, connection);
-            return getService().unbindService(conn, VUserHandle.myUserId());
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        final IServiceConnection conn = ServiceConnectionDelegate.removeDelegate(context, connection);
+        return Boolean.TRUE.equals(callWithReconnect("unbindService",
+                service -> service.unbindService(conn, VUserHandle.myUserId()),
+                true, false));
     }
 
-    public int bindService(IBinder caller, IBinder token, Intent service, String resolvedType, IServiceConnection connection, int flags, int userId) {
-        try {
-            return getService().bindService(caller, token, service, resolvedType, connection, flags, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+    public int bindService(IBinder caller, IBinder token, Intent serviceIntent, String resolvedType, IServiceConnection connection, int flags, int userId) {
+        return callWithReconnect("bindService",
+                service -> service.bindService(caller, token, serviceIntent, resolvedType, connection, flags, userId),
+                true, 0);
     }
 
     public boolean unbindService(IServiceConnection connection) {
-        try {
-            return getService().unbindService(connection, VUserHandle.myUserId());
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return Boolean.TRUE.equals(callWithReconnect("unbindService",
+                service -> service.unbindService(connection, VUserHandle.myUserId()),
+                true, false));
     }
 
-    public void unbindFinished(IBinder token, Intent service, boolean doRebind) {
-        try {
-            getService().unbindFinished(token, service, doRebind, VUserHandle.myUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+    public void unbindFinished(IBinder token, Intent serviceIntent, boolean doRebind) {
+        callWithReconnect("unbindFinished", service -> {
+            service.unbindFinished(token, serviceIntent, doRebind, VUserHandle.myUserId());
+            return null;
+        }, false, null);
     }
 
     public void serviceDoneExecuting(IBinder token, int type, int startId, int res) {
-        try {
-            getService().serviceDoneExecuting(token, type, startId, res, VUserHandle.myUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        callWithReconnect("serviceDoneExecuting", service -> {
+            service.serviceDoneExecuting(token, type, startId, res, VUserHandle.myUserId());
+            return null;
+        }, false, null);
     }
 
-    public IBinder peekService(Intent service, String resolvedType) {
-        try {
-            return getService().peekService(service, resolvedType, VUserHandle.myUserId());
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+    public IBinder peekService(Intent serviceIntent, String resolvedType) {
+        return callWithReconnect("peekService",
+                service -> service.peekService(serviceIntent, resolvedType, VUserHandle.myUserId()),
+                true, null);
     }
 
-    public void publishService(IBinder token, Intent intent, IBinder service) {
-        try {
-            getService().publishService(token, intent, service, VUserHandle.myUserId());
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+    public void publishService(IBinder token, Intent intent, IBinder serviceBinder) {
+        callWithReconnect("publishService", service -> {
+            service.publishService(token, intent, serviceBinder, VUserHandle.myUserId());
+            return null;
+        }, false, null);
     }
 
     public VParceledListSlice getServices(int maxNum, int flags) {
-        try {
-            return getService().getServices(maxNum, flags, VUserHandle.myUserId());
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getServices",
+                service -> service.getServices(maxNum, flags, VUserHandle.myUserId()),
+                true, null);
     }
 
     public void processRestarted(String packageName, String processName, int userId) {
-        try {
-            getService().processRestarted(packageName, processName, userId);
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        callWithReconnect("processRestarted", service -> {
+            service.processRestarted(packageName, processName, userId);
+            return null;
+        }, false, null);
     }
 
     public String getAppProcessName(int pid) {
-        try {
-            return getService().getAppProcessName(pid);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getAppProcessName",
+                service -> service.getAppProcessName(pid),
+                true, null);
     }
 
     public String getInitialPackage(int pid) {
-        try {
-            return getService().getInitialPackage(pid);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getInitialPackage",
+                service -> service.getInitialPackage(pid),
+                true, null);
     }
 
     public boolean isAppProcess(String processName) {
-        try {
-            return getService().isAppProcess(processName);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return Boolean.TRUE.equals(callWithReconnect("isAppProcess",
+                service -> service.isAppProcess(processName),
+                true, false));
     }
 
     public void handleApplicationCrash() {
-        try {
-            getService().handleApplicationCrash();
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        callWithReconnect("handleApplicationCrash", service -> {
+            service.handleApplicationCrash();
+            return null;
+        }, false, null);
     }
 
     public void killAllApps() {
-        try {
-            getService().killAllApps();
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        callWithReconnect("killAllApps", service -> {
+            service.killAllApps();
+            return null;
+        }, false, null);
     }
 
     public void killApplicationProcess(String procName, int uid) {
-        try {
-            getService().killApplicationProcess(procName, uid);
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        callWithReconnect("killApplicationProcess", service -> {
+            service.killApplicationProcess(procName, uid);
+            return null;
+        }, false, null);
     }
 
     public void killAppByPkg(String pkg, int userId) {
-        try {
-            getService().killAppByPkg(pkg, userId);
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        callWithReconnect("killAppByPkg", service -> {
+            service.killAppByPkg(pkg, userId);
+            return null;
+        }, false, null);
     }
 
     public void appDoneExecuting() {
-        try {
-            getService().appDoneExecuting();
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        callWithReconnect("appDoneExecuting", service -> {
+            service.appDoneExecuting();
+            return null;
+        }, false, null);
     }
 
     public List<String> getProcessPkgList(int pid) {
-        try {
-            return getService().getProcessPkgList(pid);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getProcessPkgList",
+                service -> service.getProcessPkgList(pid),
+                true, null);
     }
 
     public boolean isAppPid(int pid) {
-        try {
-            return getService().isAppPid(pid);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return Boolean.TRUE.equals(callWithReconnect("isAppPid",
+                service -> service.isAppPid(pid),
+                true, false));
     }
 
     public int getUidByPid(int pid) {
-        try {
-            return getService().getUidByPid(pid);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getUidByPid",
+                service -> service.getUidByPid(pid),
+                true, android.os.Process.myUid());
     }
 
     public int getSystemPid() {
-        try {
-            return getService().getSystemPid();
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getSystemPid",
+                IActivityManager::getSystemPid,
+                true, 0);
     }
 
     public void sendActivityResult(IBinder resultTo, String resultWho, int requestCode) {
@@ -427,19 +529,27 @@ public class VActivityManager {
     }
 
     public IInterface acquireProviderClient(int userId, ProviderInfo info) throws RemoteException {
-        return ContentProviderNative.asInterface.call(getService().acquireProviderClient(userId, info));
+        IBinder binder = callThrowingWithReconnect("acquireProviderClient",
+                service -> service.acquireProviderClient(userId, info));
+        return ContentProviderNative.asInterface.call(binder);
     }
 
     public PendingIntentData getPendingIntent(IBinder binder) throws RemoteException {
-        return getService().getPendingIntent(binder);
+        return callThrowingWithReconnect("getPendingIntent", service -> service.getPendingIntent(binder));
     }
 
     public void addPendingIntent(IBinder binder, String creator) throws RemoteException {
-        getService().addPendingIntent(binder, creator);
+        callThrowingWithReconnect("addPendingIntent", service -> {
+            service.addPendingIntent(binder, creator);
+            return null;
+        });
     }
 
     public void removePendingIntent(IBinder binder) throws RemoteException {
-        getService().removePendingIntent(binder);
+        callThrowingWithReconnect("removePendingIntent", service -> {
+            service.removePendingIntent(binder);
+            return null;
+        });
     }
 
     public void finishActivity(IBinder token) {
@@ -466,19 +576,15 @@ public class VActivityManager {
     }
 
     public boolean isAppRunning(String packageName, int userId) {
-        try {
-            return getService().isAppRunning(packageName, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return Boolean.TRUE.equals(callWithReconnect("isAppRunning",
+                service -> service.isAppRunning(packageName, userId),
+                true, false));
     }
 
     public int initProcess(String packageName, String processName, int userId) {
-        try {
-            return getService().initProcess(packageName, processName, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("initProcess",
+                service -> service.initProcess(packageName, processName, userId),
+                true, -1);
     }
 
     public void sendBroadcast(Intent intent, int userId) {
@@ -489,55 +595,41 @@ public class VActivityManager {
     }
 
     public boolean isVAServiceToken(IBinder token) {
-        try {
-            return getService().isVAServiceToken(token);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return Boolean.TRUE.equals(callWithReconnect("isVAServiceToken",
+                service -> service.isVAServiceToken(token),
+                true, false));
     }
 
     public void broadcastFinish(PendingResultData res) {
-        try {
-            getService().broadcastFinish(res);
-        } catch (RemoteException e) {
-            VirtualRuntime.crash(e);
-        }
+        callWithReconnect("broadcastFinish", service -> {
+            service.broadcastFinish(res);
+            return null;
+        }, true, null);
     }
 
     public String getPackageForIntentSender(IBinder binder) {
-        try {
-            return getService().getPackageForIntentSender(binder);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getPackageForIntentSender",
+                service -> service.getPackageForIntentSender(binder),
+                true, null);
     }
 
     public void notifyBadgerChange(BadgerInfo info) {
-        try {
-            getService().notifyBadgerChange(info);
-        } catch (RemoteException e) {
-            VirtualRuntime.crash(e);
-        }
+        callWithReconnect("notifyBadgerChange", service -> {
+            service.notifyBadgerChange(info);
+            return null;
+        }, true, null);
     }
 
     public void reportLaunchDiagnostic(String packageName, int userId, String code, String message) {
-        try {
-            IActivityManager service = getService();
-            if (service != null) {
-                service.reportLaunchDiagnostic(packageName, userId, code, message);
-            }
-        } catch (Throwable ignored) {
-        }
+        callWithReconnect("reportLaunchDiagnostic", service -> {
+            service.reportLaunchDiagnostic(packageName, userId, code, message);
+            return null;
+        }, false, null);
     }
 
     public Bundle getLastLaunchDiagnostic(String packageName, int userId) {
-        try {
-            IActivityManager service = getService();
-            if (service != null) {
-                return service.getLastLaunchDiagnostic(packageName, userId);
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
+        return callWithReconnect("getLastLaunchDiagnostic",
+                service -> service.getLastLaunchDiagnostic(packageName, userId),
+                false, null);
     }
 }

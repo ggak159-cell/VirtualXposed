@@ -34,10 +34,19 @@ public class HiddenApiCompatTest {
     }
 
     @Test
+    @Config(sdk = 35, manifest = Config.NONE)
+    public void exemptAllOnApi35ReportsValidMethodOrSafeFallback() {
+        HiddenApiCompat.exemptAll();
+        assertTrue(HiddenApiCompat.isAttempted());
+        org.junit.Assert.assertNotNull(HiddenApiCompat.getMethodUsed());
+    }
+
+    @Test
     @Config(sdk = 27, manifest = Config.NONE)
     public void exemptAllSucceedsImmediatelyBelowApi28() {
         assertTrue(HiddenApiCompat.exemptAll());
         assertTrue(HiddenApiCompat.isAttempted());
         assertTrue(HiddenApiCompat.isExempted());
+        org.junit.Assert.assertEquals("pre-p", HiddenApiCompat.getMethodUsed());
     }
 }

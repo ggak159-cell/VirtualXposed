@@ -143,4 +143,42 @@ public class DiagnosticsTest {
         assertEquals(Diagnostics.STUB_ACTIVITY_FAILED, receivedCode.get());
         assertEquals("Stub launch failed", receivedDetail.get());
     }
+
+    @Test
+    public void launchTimelineRecordsDeterministicStagesAndFormatsSummary() {
+        Diagnostics.beginLaunchTimeline("com.sosauce.cutecalc", 0, "VActivityManager", "Preparing launch");
+        Diagnostics.recordLaunchStage("com.sosauce.cutecalc", 0,
+                Diagnostics.LaunchStage.COMPATIBILITY_CHECK, "VActivityManagerService", "OK");
+        Diagnostics.recordLaunchStage("com.sosauce.cutecalc", 0,
+                Diagnostics.LaunchStage.PROCESS_START, "VActivityManagerService", "pid=1234");
+        Diagnostics.recordLaunchStage("com.sosauce.cutecalc", 0,
+                Diagnostics.LaunchStage.ACTIVITY_RESUMED, "AppInstrumentation", "MainActivity");
+
+        Diagnostics.LaunchTimeline timeline = Diagnostics.getLaunchTimeline("com.sosauce.cutecalc", 0);
+        assertNotNull(timeline);
+        assertEquals(4, timeline.getEvents().size());
+        assertEquals(Diagnostics.LaunchStage.PREPARE_REQUEST, timeline.getEvents().get(0).stage);
+        assertEquals(Diagnostics.LaunchStage.ACTIVITY_RESUMED, timeline.getLastEvent().stage);
+
+        String summary = Diagnostics.formatLaunchTimelineSummary("com.sosauce.cutecalc", 0);
+        assertNotNull(summary);
+        assertEquals("PREPARE_REQUEST -> COMPATIBILITY_CHECK -> PROCESS_START -> ACTIVITY_RESUMED (MainActivity)",
+                summary);
+    }
+
+    @Test
+    public void globalXposedErrorDoesNotLeakIntoPackageScopedQueries() {
+        Diagnostics.record(
+                Diagnostics.XPOSED_FRAMEWORK_INITIALIZATION_FAILED,
+                "ArtHookBackendRegistry",
+                "sandhook-4.1.7: Max supported API 29 | lsplant: not bundled",
+                (String) null
+        );
+
+        assertNotNull(Diagnostics.getLastGlobalError());
+        assertNull("Global Xposed error must not leak to com.sosauce.cutecalc",
+                Diagnostics.getLastErrorForPackage("com.sosauce.cutecalc"));
+        assertNull("Global Xposed error must not leak to com.vadhod.apkextractor",
+                Diagnostics.getLastErrorForPackage("com.vadhod.apkextractor"));
+    }
 }

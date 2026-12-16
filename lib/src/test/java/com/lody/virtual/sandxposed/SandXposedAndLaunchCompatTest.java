@@ -44,8 +44,10 @@ public class SandXposedAndLaunchCompatTest {
             assertFalse("SandXposed must not claim initialized on API " + sdk,
                     SandXposed.isInitialized());
             assertNotNull(SandXposed.getLastFailureReason());
-            Diagnostics.DiagnosticRecord rec = Diagnostics.getLastError(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED);
-            assertNotNull("Expected diagnostic record for unsupported ART API " + sdk, rec);
+            Diagnostics.DiagnosticRecord rec = Diagnostics.getLastError(Diagnostics.XPOSED_FRAMEWORK_INITIALIZATION_FAILED);
+            assertNotNull("Expected Xposed diagnostic record for unsupported ART API " + sdk, rec);
+            assertNull("Xposed unsupported state must not emit NATIVE_ENGINE_INITIALIZATION_FAILED",
+                    Diagnostics.getLastError(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED));
         }
     }
 

@@ -22,7 +22,7 @@ public final class Diagnostics {
     private static final String TAG = "VA-Diagnostics";
     private static final int MAX_RECORDS = 64;
 
-    // Structured failure codes (Phase 9)
+    // Structured failure codes (Phase 9+)
     public static final String APP_INSTALL_FAILED = "APP_INSTALL_FAILED";
     public static final String PACKAGE_PARSE_FAILED = "PACKAGE_PARSE_FAILED";
     public static final String LAUNCH_ACTIVITY_NOT_FOUND = "LAUNCH_ACTIVITY_NOT_FOUND";
@@ -31,6 +31,9 @@ public final class Diagnostics {
     public static final String APPLICATION_BIND_FAILED = "APPLICATION_BIND_FAILED";
     public static final String CLASSLOADER_INITIALIZATION_FAILED = "CLASSLOADER_INITIALIZATION_FAILED";
     public static final String NATIVE_ENGINE_INITIALIZATION_FAILED = "NATIVE_ENGINE_INITIALIZATION_FAILED";
+    public static final String XPOSED_FRAMEWORK_INITIALIZATION_FAILED = "XPOSED_FRAMEWORK_INITIALIZATION_FAILED";
+    public static final String SYSTEM_APP_UNSUPPORTED = "SYSTEM_APP_UNSUPPORTED";
+    public static final String SERVER_CONNECTION_LOST = "SERVER_CONNECTION_LOST";
     public static final String FRAMEWORK_HOOK_FAILED = "FRAMEWORK_HOOK_FAILED";
 
     // Bundle transport keys shared between server & client launch pipeline
@@ -39,6 +42,103 @@ public final class Diagnostics {
     public static final String EXTRA_PACKAGE_NAME = "_VA_|_error_package_";
     public static final String EXTRA_USER_ID = "_VA_|_error_user_id_";
     public static final String EXTRA_TIMESTAMP_MS = "_VA_|_error_timestamp_";
+    public static final String EXTRA_TIMELINE = "_VA_|_error_timeline_";
+
+    public enum LaunchStage {
+        PREPARE_REQUEST,
+        PM_RESOLVE,
+        COMPATIBILITY_CHECK,
+        PROCESS_START,
+        STUB_PROVIDER_INIT,
+        CLIENT_ATTACH,
+        CLIENT_BIND,
+        STUB_ACTIVITY_LAUNCH,
+        HCALLBACK_INTERCEPT,
+        ACTIVITY_CREATED,
+        ACTIVITY_RESUMED,
+        CALLBACK_OPENED,
+        LAUNCH_FAILED
+    }
+
+    public static final class LaunchStageEvent {
+        public final LaunchStage stage;
+        public final long timestampMs;
+        public final String component;
+        public final String detail;
+
+        public LaunchStageEvent(LaunchStage stage, long timestampMs, String component, String detail) {
+            this.stage = stage;
+            this.timestampMs = timestampMs;
+            this.component = component;
+            this.detail = detail;
+        }
+
+        @Override
+        public String toString() {
+            StringBuilder sb = new StringBuilder(stage.name());
+            if (component != null && !component.isEmpty()) {
+                sb.append('[').append(component).append(']');
+            }
+            if (detail != null && !detail.isEmpty()) {
+                sb.append(": ").append(detail);
+            }
+            return sb.toString();
+        }
+    }
+
+    public static final class LaunchTimeline {
+        public final String packageName;
+        public final int userId;
+        public final long startedAtMs;
+        private final List<LaunchStageEvent> events = new ArrayList<>();
+
+        LaunchTimeline(String packageName, int userId, long startedAtMs) {
+            this.packageName = packageName;
+            this.userId = userId;
+            this.startedAtMs = startedAtMs;
+        }
+
+        void add(LaunchStage stage, String component, String detail) {
+            synchronized (events) {
+                if (events.size() >= 32) {
+                    events.remove(0);
+                }
+                events.add(new LaunchStageEvent(stage, System.currentTimeMillis(), component, detail));
+            }
+        }
+
+        public List<LaunchStageEvent> getEvents() {
+            synchronized (events) {
+                return Collections.unmodifiableList(new ArrayList<>(events));
+            }
+        }
+
+        public LaunchStageEvent getLastEvent() {
+            synchronized (events) {
+                return events.isEmpty() ? null : events.get(events.size() - 1);
+            }
+        }
+
+        public String formatSummary() {
+            synchronized (events) {
+                if (events.isEmpty()) {
+                    return null;
+                }
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < events.size(); i++) {
+                    if (i > 0) {
+                        sb.append(" -> ");
+                    }
+                    LaunchStageEvent e = events.get(i);
+                    sb.append(e.stage.name());
+                    if (i == events.size() - 1 && e.detail != null && !e.detail.isEmpty()) {
+                        sb.append(" (").append(e.detail).append(')');
+                    }
+                }
+                return sb.toString();
+            }
+        }
+    }
 
     public static final class DiagnosticRecord {
         public final String code;
@@ -75,9 +175,84 @@ public final class Diagnostics {
         }
     }
 
+    private static final int MAX_TIMELINES = 32;
     private static final List<DiagnosticRecord> sRecords = new ArrayList<>();
+    private static final java.util.Map<String, LaunchTimeline> sTimelines = new java.util.LinkedHashMap<>();
 
     private Diagnostics() {
+    }
+
+    private static String timelineKey(String packageName, int userId) {
+        return (packageName != null ? packageName : "") + ":" + userId;
+    }
+
+    public static void beginLaunchTimeline(String packageName, int userId, String component, String detail) {
+        if (packageName == null || packageName.isEmpty()) {
+            return;
+        }
+        String key = timelineKey(packageName, userId);
+        LaunchTimeline timeline = new LaunchTimeline(packageName, userId, System.currentTimeMillis());
+        timeline.add(LaunchStage.PREPARE_REQUEST, component, detail);
+        synchronized (sTimelines) {
+            sTimelines.remove(key);
+            if (sTimelines.size() >= MAX_TIMELINES) {
+                String oldestKey = sTimelines.keySet().iterator().next();
+                sTimelines.remove(oldestKey);
+            }
+            sTimelines.put(key, timeline);
+        }
+    }
+
+    public static void recordLaunchStage(String packageName, int userId, LaunchStage stage, String component, String detail) {
+        if (packageName == null || packageName.isEmpty() || stage == null) {
+            return;
+        }
+        String key = timelineKey(packageName, userId);
+        LaunchTimeline timeline;
+        synchronized (sTimelines) {
+            timeline = sTimelines.get(key);
+            if (timeline == null) {
+                timeline = new LaunchTimeline(packageName, userId, System.currentTimeMillis());
+                if (sTimelines.size() >= MAX_TIMELINES) {
+                    String oldestKey = sTimelines.keySet().iterator().next();
+                    sTimelines.remove(oldestKey);
+                }
+                sTimelines.put(key, timeline);
+            }
+        }
+        timeline.add(stage, component, detail);
+    }
+
+    public static LaunchTimeline getLaunchTimeline(String packageName, int userId) {
+        if (packageName == null || packageName.isEmpty()) {
+            return null;
+        }
+        synchronized (sTimelines) {
+            LaunchTimeline exact = sTimelines.get(timelineKey(packageName, userId));
+            if (exact != null) {
+                return exact;
+            }
+            for (LaunchTimeline timeline : sTimelines.values()) {
+                if (packageName.equals(timeline.packageName)) {
+                    return timeline;
+                }
+            }
+            return null;
+        }
+    }
+
+    public static String formatLaunchTimelineSummary(String packageName, int userId) {
+        LaunchTimeline timeline = getLaunchTimeline(packageName, userId);
+        return timeline != null ? timeline.formatSummary() : null;
+    }
+
+    public static void clearLaunchTimeline(String packageName, int userId) {
+        if (packageName == null || packageName.isEmpty()) {
+            return;
+        }
+        synchronized (sTimelines) {
+            sTimelines.remove(timelineKey(packageName, userId));
+        }
     }
 
     public static DiagnosticRecord record(String code, String summary, Throwable error) {
@@ -109,20 +284,39 @@ public final class Diagnostics {
      */
     public static DiagnosticRecord reportLaunchFailure(Intent targetIntent, String packageName, int userId,
                                                        String code, String component, String summary, Throwable error) {
-        DiagnosticRecord rec = recordForPackage(code, component, packageName, userId, summary, error);
+        String resolvedPkg = resolvePackageName(targetIntent, packageName);
+        DiagnosticRecord rec = recordForPackage(code, component, resolvedPkg, userId, summary, error);
+        recordLaunchStage(resolvedPkg, userId, LaunchStage.LAUNCH_FAILED, component, rec.toString());
         String formatted = rec.toString();
-        notifyUiCallbackFailed(targetIntent, packageName, userId, rec.code, formatted);
-        forwardLaunchDiagnosticToServer(packageName, userId, rec.code, formatted);
+        notifyUiCallbackFailed(targetIntent, resolvedPkg, userId, rec.code, formatted);
+        forwardLaunchDiagnosticToServer(resolvedPkg, userId, rec.code, formatted);
         return rec;
     }
 
     public static DiagnosticRecord reportLaunchFailure(Intent targetIntent, String packageName, int userId,
                                                        String code, String component, String summary, String detail) {
-        DiagnosticRecord rec = recordForPackage(code, component, packageName, userId, summary, detail);
+        String resolvedPkg = resolvePackageName(targetIntent, packageName);
+        DiagnosticRecord rec = recordForPackage(code, component, resolvedPkg, userId, summary, detail);
+        recordLaunchStage(resolvedPkg, userId, LaunchStage.LAUNCH_FAILED, component, rec.toString());
         String formatted = rec.toString();
-        notifyUiCallbackFailed(targetIntent, packageName, userId, rec.code, formatted);
-        forwardLaunchDiagnosticToServer(packageName, userId, rec.code, formatted);
+        notifyUiCallbackFailed(targetIntent, resolvedPkg, userId, rec.code, formatted);
+        forwardLaunchDiagnosticToServer(resolvedPkg, userId, rec.code, formatted);
         return rec;
+    }
+
+    private static String resolvePackageName(Intent targetIntent, String packageName) {
+        if (packageName != null && !packageName.isEmpty()) {
+            return packageName;
+        }
+        if (targetIntent != null) {
+            if (targetIntent.getPackage() != null && !targetIntent.getPackage().isEmpty()) {
+                return targetIntent.getPackage();
+            }
+            if (targetIntent.getComponent() != null) {
+                return targetIntent.getComponent().getPackageName();
+            }
+        }
+        return packageName;
     }
 
     public static void notifyUiCallbackFailed(Intent targetIntent, String packageName, int userId,
@@ -155,7 +349,18 @@ public final class Diagnostics {
         if (error == null) {
             return null;
         }
-        return error.getClass().getSimpleName() + (error.getMessage() != null ? ": " + error.getMessage() : "");
+        StringBuilder sb = new StringBuilder(error.getClass().getSimpleName());
+        if (error.getMessage() != null && !error.getMessage().isEmpty()) {
+            sb.append(": ").append(error.getMessage());
+        }
+        Throwable cause = error.getCause();
+        if (cause != null && cause != error) {
+            sb.append(" <- ").append(cause.getClass().getSimpleName());
+            if (cause.getMessage() != null && !cause.getMessage().isEmpty()) {
+                sb.append(": ").append(cause.getMessage());
+            }
+        }
+        return sb.toString();
     }
 
     private static String inferCallerComponent() {
@@ -234,6 +439,18 @@ public final class Diagnostics {
         }
     }
 
+    public static DiagnosticRecord getLastGlobalError() {
+        synchronized (sRecords) {
+            for (int i = sRecords.size() - 1; i >= 0; i--) {
+                DiagnosticRecord rec = sRecords.get(i);
+                if (rec.packageName == null || rec.packageName.isEmpty()) {
+                    return rec;
+                }
+            }
+        }
+        return null;
+    }
+
     public static DiagnosticRecord getLastError(String code) {
         if (code == null) {
             return getLastError();
@@ -250,8 +467,9 @@ public final class Diagnostics {
     }
 
     /**
-     * Returns the most recent diagnostic relevant to {@code packageName}.
-     * Records explicitly scoped to a different package are never returned.
+     * Returns the most recent diagnostic strictly scoped to {@code packageName}.
+     * Global errors (such as Xposed/SandXposed initialization diagnostics) and
+     * records scoped to other packages are never returned here.
      */
     public static DiagnosticRecord getLastErrorForPackage(String packageName) {
         if (packageName == null || packageName.isEmpty()) {
@@ -266,18 +484,33 @@ public final class Diagnostics {
             }
             for (int i = sRecords.size() - 1; i >= 0; i--) {
                 DiagnosticRecord rec = sRecords.get(i);
-                if (rec.packageName == null && rec.summary != null && rec.summary.contains(packageName)) {
-                    return rec;
-                }
-            }
-            for (int i = sRecords.size() - 1; i >= 0; i--) {
-                DiagnosticRecord rec = sRecords.get(i);
-                if (rec.packageName == null) {
+                if (rec.packageName == null && containsPackageMention(rec.summary, packageName)) {
                     return rec;
                 }
             }
         }
         return null;
+    }
+
+    private static boolean containsPackageMention(String text, String packageName) {
+        if (text == null || packageName == null || packageName.isEmpty()) {
+            return false;
+        }
+        int idx = text.indexOf(packageName);
+        while (idx >= 0) {
+            boolean startOk = idx == 0 || !isPackageIdentifierChar(text.charAt(idx - 1));
+            int endIdx = idx + packageName.length();
+            boolean endOk = endIdx == text.length() || !isPackageIdentifierChar(text.charAt(endIdx));
+            if (startOk && endOk) {
+                return true;
+            }
+            idx = text.indexOf(packageName, idx + 1);
+        }
+        return false;
+    }
+
+    private static boolean isPackageIdentifierChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_' || c == '.';
     }
 
     public static List<DiagnosticRecord> getRecentRecords() {
@@ -289,6 +522,9 @@ public final class Diagnostics {
     public static void clear() {
         synchronized (sRecords) {
             sRecords.clear();
+        }
+        synchronized (sTimelines) {
+            sTimelines.clear();
         }
     }
 }

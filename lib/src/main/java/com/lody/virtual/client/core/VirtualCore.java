@@ -317,11 +317,52 @@ public final class VirtualCore {
         }
     }
 
+    private interface AppRemoteCall<T> {
+        T call(IAppManager service) throws RemoteException;
+    }
+
+    private IAppManager reconnectAndGetService() {
+        singleton.invalidate();
+        ServiceManagerNative.reconnect();
+        return getService();
+    }
+
+    private <T> T callWithReconnect(String opName, AppRemoteCall<T> call, boolean crashOnFailure, T fallbackValue) {
+        IAppManager service = getService();
+        if (service == null) {
+            service = reconnectAndGetService();
+        }
+        if (service == null) {
+            return fallbackValue;
+        }
+        try {
+            return call.call(service);
+        } catch (RemoteException firstError) {
+            VLog.w("VirtualCore", "%s hit %s; invalidating proxy and reconnecting.", opName, firstError.getClass().getSimpleName());
+            IAppManager recovered = reconnectAndGetService();
+            if (recovered != null) {
+                try {
+                    return call.call(recovered);
+                } catch (RemoteException secondError) {
+                    if (crashOnFailure) {
+                        return VirtualRuntime.crash(secondError);
+                    }
+                    return fallbackValue;
+                }
+            }
+            if (crashOnFailure) {
+                return VirtualRuntime.crash(firstError);
+            }
+            return fallbackValue;
+        }
+    }
+
     private IAppManager getService() {
         IAppManager service = singleton.get();
-        if (service == null) {
-            ServiceManagerNative.clearServerFetcher();
-            ServiceManagerNative.ensureServerStarted();
+        if (service == null || !IPCBus.isAlive(service)) {
+            singleton.invalidate();
+            ServiceManagerNative.reconnect();
+            service = singleton.get();
             for (int retry = 0; retry < 10 && service == null; retry++) {
                 android.os.SystemClock.sleep(150);
                 service = singleton.get();
@@ -401,55 +442,35 @@ public final class VirtualCore {
     }
 
     public InstallResult installPackage(String apkPath, int flags) {
-        try {
-            IAppManager service = getService();
-            if (service == null) {
-                return InstallResult.makeFailure("Service not ready");
-            }
-            return service.installPackage(apkPath, flags);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("installPackage",
+                service -> service.installPackage(apkPath, flags),
+                true, InstallResult.makeFailure("Service not ready"));
     }
 
     public void addVisibleOutsidePackage(String pkg) {
-        try {
-            IAppManager service = getService();
-            if (service != null) {
-                service.addVisibleOutsidePackage(pkg);
-            }
-        } catch (RemoteException e) {
-            VirtualRuntime.crash(e);
-        }
+        callWithReconnect("addVisibleOutsidePackage", service -> {
+            service.addVisibleOutsidePackage(pkg);
+            return null;
+        }, true, null);
     }
 
     public void removeVisibleOutsidePackage(String pkg) {
-        try {
-            IAppManager service = getService();
-            if (service != null) {
-                service.removeVisibleOutsidePackage(pkg);
-            }
-        } catch (RemoteException e) {
-            VirtualRuntime.crash(e);
-        }
+        callWithReconnect("removeVisibleOutsidePackage", service -> {
+            service.removeVisibleOutsidePackage(pkg);
+            return null;
+        }, true, null);
     }
 
     public boolean isOutsidePackageVisible(String pkg) {
-        try {
-            IAppManager service = getService();
-            return service != null && service.isOutsidePackageVisible(pkg);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return Boolean.TRUE.equals(callWithReconnect("isOutsidePackageVisible",
+                service -> service.isOutsidePackageVisible(pkg),
+                true, false));
     }
 
     public boolean isAppInstalled(String pkg) {
-        try {
-            IAppManager service = getService();
-            return service != null && service.isAppInstalled(pkg);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return Boolean.TRUE.equals(callWithReconnect("isAppInstalled",
+                service -> service.isAppInstalled(pkg),
+                true, false));
     }
 
     public boolean isPackageLaunchable(String packageName) {
@@ -639,27 +660,15 @@ public final class VirtualCore {
     }
 
     public InstalledAppInfo getInstalledAppInfo(String pkg, int flags) {
-        try {
-            IAppManager service = getService();
-            if (service == null) {
-                return null;
-            }
-            return service.getInstalledAppInfo(pkg, flags);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getInstalledAppInfo",
+                service -> service.getInstalledAppInfo(pkg, flags),
+                true, null);
     }
 
     public int getInstalledAppCount() {
-        try {
-            IAppManager service = getService();
-            if (service == null) {
-                return 0;
-            }
-            return service.getInstalledAppCount();
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getInstalledAppCount",
+                IAppManager::getInstalledAppCount,
+                true, 0);
     }
 
     public boolean isStartup() {
@@ -667,23 +676,15 @@ public final class VirtualCore {
     }
 
     public boolean uninstallPackageAsUser(String pkgName, int userId) {
-        try {
-            IAppManager service = getService();
-            return service != null && service.uninstallPackageAsUser(pkgName, userId);
-        } catch (RemoteException e) {
-            VLog.w("VirtualCore", "uninstallPackageAsUser failed for %s: %s", pkgName, e.getMessage());
-        }
-        return false;
+        return Boolean.TRUE.equals(callWithReconnect("uninstallPackageAsUser",
+                service -> service.uninstallPackageAsUser(pkgName, userId),
+                false, false));
     }
 
     public boolean uninstallPackage(String pkgName) {
-        try {
-            IAppManager service = getService();
-            return service != null && service.uninstallPackage(pkgName);
-        } catch (RemoteException e) {
-            VLog.w("VirtualCore", "uninstallPackage failed for %s: %s", pkgName, e.getMessage());
-        }
-        return false;
+        return Boolean.TRUE.equals(callWithReconnect("uninstallPackage",
+                service -> service.uninstallPackage(pkgName),
+                false, false));
     }
 
     public Resources getResources(String pkg) throws Resources.NotFoundException {
@@ -740,58 +741,39 @@ public final class VirtualCore {
     }
 
     public List<InstalledAppInfo> getInstalledApps(int flags) {
-        try {
-            IAppManager service = getService();
-            if (service == null) {
-                return Collections.emptyList();
-            }
-            return service.getInstalledApps(flags);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getInstalledApps",
+                service -> service.getInstalledApps(flags),
+                true, Collections.emptyList());
     }
 
     public List<InstalledAppInfo> getInstalledAppsAsUser(int userId, int flags) {
-        try {
-            IAppManager service = getService();
-            if (service == null) {
-                return Collections.emptyList();
-            }
-            return service.getInstalledAppsAsUser(userId, flags);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getInstalledAppsAsUser",
+                service -> service.getInstalledAppsAsUser(userId, flags),
+                true, Collections.emptyList());
     }
 
     public void clearAppRequestListener() {
-        try {
-            getService().clearAppRequestListener();
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        callWithReconnect("clearAppRequestListener", service -> {
+            service.clearAppRequestListener();
+            return null;
+        }, false, null);
     }
 
     public void scanApps() {
-        try {
-            IAppManager service = getService();
-            if (service != null) {
-                service.scanApps();
-            }
-        } catch (RemoteException e) {
-            VLog.w("VirtualCore", "scanApps failed: %s", e.getMessage());
-        }
+        callWithReconnect("scanApps", service -> {
+            service.scanApps();
+            return null;
+        }, false, null);
     }
 
     public IAppRequestListener getAppRequestListener() {
-        try {
-            return getService().getAppRequestListener();
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getAppRequestListener",
+                IAppManager::getAppRequestListener,
+                true, null);
     }
 
     public void setAppRequestListener(final AppRequestListener listener) {
-        IAppRequestListener inner = new IAppRequestListener.Stub() {
+        final IAppRequestListener inner = new IAppRequestListener.Stub() {
             @Override
             public void onRequestInstall(final String path) {
                 VirtualRuntime.getUIHandler().post(new Runnable() {
@@ -812,76 +794,58 @@ public final class VirtualCore {
                 });
             }
         };
-        try {
-            getService().setAppRequestListener(inner);
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        callWithReconnect("setAppRequestListener", service -> {
+            service.setAppRequestListener(inner);
+            return null;
+        }, false, null);
     }
 
     public boolean isPackageLaunched(int userId, String packageName) {
-        try {
-            return getService().isPackageLaunched(userId, packageName);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return Boolean.TRUE.equals(callWithReconnect("isPackageLaunched",
+                service -> service.isPackageLaunched(userId, packageName),
+                true, false));
     }
 
     public void setPackageHidden(int userId, String packageName, boolean hidden) {
-        try {
-            getService().setPackageHidden(userId, packageName, hidden);
-        } catch (RemoteException e) {
-            e.printStackTrace();
-        }
+        callWithReconnect("setPackageHidden", service -> {
+            service.setPackageHidden(userId, packageName, hidden);
+            return null;
+        }, false, null);
     }
 
     public boolean installPackageAsUser(int userId, String packageName) {
-        try {
-            IAppManager service = getService();
-            return service != null && service.installPackageAsUser(userId, packageName);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return Boolean.TRUE.equals(callWithReconnect("installPackageAsUser",
+                service -> service.installPackageAsUser(userId, packageName),
+                true, false));
     }
 
     public boolean isAppInstalledAsUser(int userId, String packageName) {
-        try {
-            IAppManager service = getService();
-            return service != null && service.isAppInstalledAsUser(userId, packageName);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return Boolean.TRUE.equals(callWithReconnect("isAppInstalledAsUser",
+                service -> service.isAppInstalledAsUser(userId, packageName),
+                true, false));
     }
 
     public int[] getPackageInstalledUsers(String packageName) {
-        try {
-            IAppManager service = getService();
-            if (service == null) {
-                return new int[0];
-            }
-            return service.getPackageInstalledUsers(packageName);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getPackageInstalledUsers",
+                service -> service.getPackageInstalledUsers(packageName),
+                true, new int[0]);
     }
 
     public abstract static class PackageObserver extends IPackageObserver.Stub {
     }
 
     public void registerObserver(IPackageObserver observer) {
-        try {
-            getService().registerObserver(observer);
-        } catch (RemoteException e) {
-            VirtualRuntime.crash(e);
-        }
+        callWithReconnect("registerObserver", service -> {
+            service.registerObserver(observer);
+            return null;
+        }, true, null);
     }
 
     public void unregisterObserver(IPackageObserver observer) {
-        try {
-            getService().unregisterObserver(observer);
-        } catch (RemoteException e) {
-            VirtualRuntime.crash(e);
-        }
+        callWithReconnect("unregisterObserver", service -> {
+            service.unregisterObserver(observer);
+            return null;
+        }, true, null);
     }
 
     public boolean isOutsideInstalled(String packageName) {

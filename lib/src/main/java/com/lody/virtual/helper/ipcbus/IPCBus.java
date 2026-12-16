@@ -44,12 +44,18 @@ public class IPCBus {
     }
 
     public static boolean isAlive(Object proxy) {
-        if (proxy == null || !Proxy.isProxyClass(proxy.getClass())) {
+        if (proxy == null) {
             return false;
         }
-        Object handler = Proxy.getInvocationHandler(proxy);
-        if (handler instanceof IPCInvocationBridge) {
-            return ((IPCInvocationBridge) handler).isBinderAlive();
+        if (Proxy.isProxyClass(proxy.getClass())) {
+            Object handler = Proxy.getInvocationHandler(proxy);
+            if (handler instanceof IPCInvocationBridge) {
+                return ((IPCInvocationBridge) handler).isBinderAlive();
+            }
+        }
+        if (proxy instanceof android.os.IInterface) {
+            IBinder binder = ((android.os.IInterface) proxy).asBinder();
+            return binder == null || binder.isBinderAlive();
         }
         return true;
     }

@@ -48,6 +48,17 @@ public final class LsplantNative {
         return sLoadError;
     }
 
+    public static boolean exemptHiddenApis() {
+        if (!ensureLoaded()) {
+            return false;
+        }
+        try {
+            return nativeExemptHiddenApis();
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
+    }
+
     public static synchronized boolean initialize(int expectedSdkInt) {
         if (!ensureLoaded()) {
             return false;
@@ -173,6 +184,8 @@ public final class LsplantNative {
             return false;
         }
     }
+
+    private static native boolean nativeExemptHiddenApis();
 
     private static native boolean nativeInitialize(int expectedSdkInt);
 

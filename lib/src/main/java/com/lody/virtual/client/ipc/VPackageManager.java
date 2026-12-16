@@ -10,11 +10,12 @@ import android.content.pm.PermissionInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
-import android.os.Build;
+import android.os.DeadObjectException;
 import android.os.RemoteException;
 
 import com.lody.virtual.client.env.VirtualRuntime;
 import com.lody.virtual.helper.ipcbus.IPCSingleton;
+import com.lody.virtual.helper.utils.VLog;
 import com.lody.virtual.server.IPackageInstaller;
 import com.lody.virtual.server.interfaces.IPackageManager;
 
@@ -25,8 +26,9 @@ import java.util.List;
  */
 public class VPackageManager {
 
+    private static final String TAG = VPackageManager.class.getSimpleName();
     private static final VPackageManager sMgr = new VPackageManager();
-    private IPCSingleton<IPackageManager> singleton = new IPCSingleton<>(IPackageManager.class);
+    private volatile IPCSingleton<IPackageManager> singleton = new IPCSingleton<>(IPackageManager.class);
 
     public static VPackageManager get() {
         return sMgr;
@@ -36,240 +38,198 @@ public class VPackageManager {
         return singleton.get();
     }
 
-    public int checkPermission(String permName, String pkgName, int userId) {
-        try {
-            return getService().checkPermission(permName, pkgName, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
+    public void setSingletonForTesting(IPCSingleton<IPackageManager> customSingleton) {
+        singleton = customSingleton != null ? customSingleton : new IPCSingleton<>(IPackageManager.class);
+    }
+
+    public void resetSingleton() {
+        singleton = new IPCSingleton<>(IPackageManager.class);
+    }
+
+    private interface RemoteCall<T> {
+        T call(IPackageManager service) throws RemoteException;
+    }
+
+    private IPackageManager reconnectAndGetService() {
+        singleton.invalidate();
+        ServiceManagerNative.reconnect();
+        return singleton.get();
+    }
+
+    private <T> T callWithReconnect(String opName, RemoteCall<T> call) {
+        IPackageManager service = getService();
+        if (service == null) {
+            service = reconnectAndGetService();
         }
+        if (service == null) {
+            return VirtualRuntime.crash(new DeadObjectException("Virtual PackageManager (" + opName + ") unavailable"));
+        }
+        try {
+            return call.call(service);
+        } catch (RemoteException firstError) {
+            VLog.w(TAG, "%s hit %s; invalidating proxy and reconnecting.", opName, firstError.getClass().getSimpleName());
+            IPackageManager recovered = reconnectAndGetService();
+            if (recovered != null) {
+                try {
+                    return call.call(recovered);
+                } catch (RemoteException secondError) {
+                    return VirtualRuntime.crash(secondError);
+                }
+            }
+            return VirtualRuntime.crash(firstError);
+        }
+    }
+
+    public int checkPermission(String permName, String pkgName, int userId) {
+        return callWithReconnect("checkPermission",
+                service -> service.checkPermission(permName, pkgName, userId));
     }
 
     public ResolveInfo resolveService(Intent intent, String resolvedType, int flags, int userId) {
-        try {
-            return getService().resolveService(intent, resolvedType, flags, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("resolveService",
+                service -> service.resolveService(intent, resolvedType, flags, userId));
     }
 
     public PermissionGroupInfo getPermissionGroupInfo(String name, int flags) {
-        try {
-            return getService().getPermissionGroupInfo(name, flags);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getPermissionGroupInfo",
+                service -> service.getPermissionGroupInfo(name, flags));
     }
 
     public List<ApplicationInfo> getInstalledApplications(int flags, int userId) {
-        try {
-            // noinspection unchecked
-            return getService().getInstalledApplications(flags, userId).getList();
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getInstalledApplications",
+                service -> service.getInstalledApplications(flags, userId).getList());
     }
 
     public PackageInfo getPackageInfo(String packageName, int flags, int userId) {
-        try {
-            return getService().getPackageInfo(packageName, flags, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getPackageInfo",
+                service -> service.getPackageInfo(packageName, flags, userId));
     }
 
     public ResolveInfo resolveIntent(Intent intent, String resolvedType, int flags, int userId) {
-        try {
-            return getService().resolveIntent(intent, resolvedType, flags, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("resolveIntent",
+                service -> service.resolveIntent(intent, resolvedType, flags, userId));
     }
 
     public List<ResolveInfo> queryIntentContentProviders(Intent intent, String resolvedType, int flags, int userId) {
-        try {
-            return getService().queryIntentContentProviders(intent, resolvedType, flags, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("queryIntentContentProviders",
+                service -> service.queryIntentContentProviders(intent, resolvedType, flags, userId));
     }
 
     public ActivityInfo getReceiverInfo(ComponentName componentName, int flags, int userId) {
-        try {
-            return getService().getReceiverInfo(componentName, flags, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getReceiverInfo",
+                service -> service.getReceiverInfo(componentName, flags, userId));
     }
 
     public List<PackageInfo> getInstalledPackages(int flags, int userId) {
-        try {
-            return getService().getInstalledPackages(flags, userId).getList();
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getInstalledPackages",
+                service -> service.getInstalledPackages(flags, userId).getList());
     }
 
     public List<PermissionInfo> queryPermissionsByGroup(String group, int flags) {
-        try {
-            return getService().queryPermissionsByGroup(group, flags);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("queryPermissionsByGroup",
+                service -> service.queryPermissionsByGroup(group, flags));
     }
 
     public PermissionInfo getPermissionInfo(String name, int flags) {
-        try {
-            return getService().getPermissionInfo(name, flags);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getPermissionInfo",
+                service -> service.getPermissionInfo(name, flags));
     }
 
     public ActivityInfo getActivityInfo(ComponentName componentName, int flags, int userId) {
-        try {
-            return getService().getActivityInfo(componentName, flags, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getActivityInfo",
+                service -> service.getActivityInfo(componentName, flags, userId));
     }
 
     public List<ResolveInfo> queryIntentReceivers(Intent intent, String resolvedType, int flags, int userId) {
-        try {
-            return getService().queryIntentReceivers(intent, resolvedType, flags, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("queryIntentReceivers",
+                service -> service.queryIntentReceivers(intent, resolvedType, flags, userId));
     }
 
     public List<PermissionGroupInfo> getAllPermissionGroups(int flags) {
-        try {
-            return getService().getAllPermissionGroups(flags);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getAllPermissionGroups",
+                service -> service.getAllPermissionGroups(flags));
     }
 
     public List<ResolveInfo> queryIntentActivities(Intent intent, String resolvedType, int flags, int userId) {
-        try {
-            return getService().queryIntentActivities(intent, resolvedType, flags, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("queryIntentActivities",
+                service -> service.queryIntentActivities(intent, resolvedType, flags, userId));
     }
 
     public List<ResolveInfo> queryIntentServices(Intent intent, String resolvedType, int flags, int userId) {
-        try {
-            return getService().queryIntentServices(intent, resolvedType, flags, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("queryIntentServices",
+                service -> service.queryIntentServices(intent, resolvedType, flags, userId));
     }
 
     public ApplicationInfo getApplicationInfo(String packageName, int flags, int userId) {
-        try {
-            ApplicationInfo info = getService().getApplicationInfo(packageName, flags, userId);
-            if (info == null) {
-                return null;
-            }
-            final int P = 28;
-            final String APACHE_LEGACY = "/system/framework/org.apache.http.legacy.boot.jar";
-            if (android.os.Build.VERSION.SDK_INT >= P && info.targetSdkVersion < P) {
-                String[] newSharedLibraryFiles;
-                if (info.sharedLibraryFiles == null) {
-                    newSharedLibraryFiles = new String[]{APACHE_LEGACY};
-                } else {
-                    int newLength = info.sharedLibraryFiles.length + 1;
-                    newSharedLibraryFiles = new String[newLength];
-                    System.arraycopy(info.sharedLibraryFiles, 0, newSharedLibraryFiles, 0, newLength - 1);
-                    newSharedLibraryFiles[newLength - 1] = APACHE_LEGACY;
-                }
-                info.sharedLibraryFiles = newSharedLibraryFiles;
-            }
-            return info;
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
+        ApplicationInfo info = callWithReconnect("getApplicationInfo",
+                service -> service.getApplicationInfo(packageName, flags, userId));
+        if (info == null) {
+            return null;
         }
+        final int P = 28;
+        final String APACHE_LEGACY = "/system/framework/org.apache.http.legacy.boot.jar";
+        if (android.os.Build.VERSION.SDK_INT >= P && info.targetSdkVersion < P) {
+            String[] newSharedLibraryFiles;
+            if (info.sharedLibraryFiles == null) {
+                newSharedLibraryFiles = new String[]{APACHE_LEGACY};
+            } else {
+                int newLength = info.sharedLibraryFiles.length + 1;
+                newSharedLibraryFiles = new String[newLength];
+                System.arraycopy(info.sharedLibraryFiles, 0, newSharedLibraryFiles, 0, newLength - 1);
+                newSharedLibraryFiles[newLength - 1] = APACHE_LEGACY;
+            }
+            info.sharedLibraryFiles = newSharedLibraryFiles;
+        }
+        return info;
     }
 
     public ProviderInfo resolveContentProvider(String name, int flags, int userId) {
-        try {
-            return getService().resolveContentProvider(name, flags, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("resolveContentProvider",
+                service -> service.resolveContentProvider(name, flags, userId));
     }
 
     public ServiceInfo getServiceInfo(ComponentName componentName, int flags, int userId) {
-        try {
-            return getService().getServiceInfo(componentName, flags, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getServiceInfo",
+                service -> service.getServiceInfo(componentName, flags, userId));
     }
 
     public ProviderInfo getProviderInfo(ComponentName componentName, int flags, int userId) {
-        try {
-            return getService().getProviderInfo(componentName, flags, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getProviderInfo",
+                service -> service.getProviderInfo(componentName, flags, userId));
     }
 
     public boolean activitySupportsIntent(ComponentName component, Intent intent, String resolvedType) {
-        try {
-            return getService().activitySupportsIntent(component, intent, resolvedType);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return Boolean.TRUE.equals(callWithReconnect("activitySupportsIntent",
+                service -> service.activitySupportsIntent(component, intent, resolvedType)));
     }
 
     public List<ProviderInfo> queryContentProviders(String processName, int uid, int flags) {
-        try {
-            // noinspection unchecked
-            return getService().queryContentProviders(processName, uid, flags).getList();
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("queryContentProviders",
+                service -> service.queryContentProviders(processName, uid, flags).getList());
     }
 
     public List<String> querySharedPackages(String packageName) {
-        try {
-            return getService().querySharedPackages(packageName);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("querySharedPackages",
+                service -> service.querySharedPackages(packageName));
     }
 
     public String[] getPackagesForUid(int uid) {
-        try {
-            return getService().getPackagesForUid(uid);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getPackagesForUid",
+                service -> service.getPackagesForUid(uid));
     }
 
     public int getPackageUid(String packageName, int userId) {
-        try {
-            return getService().getPackageUid(packageName, userId);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getPackageUid",
+                service -> service.getPackageUid(packageName, userId));
     }
 
     public String getNameForUid(int uid) {
-        try {
-            return getService().getNameForUid(uid);
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getNameForUid",
+                service -> service.getNameForUid(uid));
     }
 
-
     public IPackageInstaller getPackageInstaller() {
-        try {
-            return IPackageInstaller.Stub.asInterface(getService().getPackageInstaller());
-        } catch (RemoteException e) {
-            return VirtualRuntime.crash(e);
-        }
+        return callWithReconnect("getPackageInstaller",
+                service -> IPackageInstaller.Stub.asInterface(service.getPackageInstaller()));
     }
 }

@@ -172,6 +172,24 @@ public final class VClientImpl extends IVClient.Stub {
         }
     }
 
+    private static void ensureAppApksReadOnlyForApi34(ApplicationInfo info, String primaryApkPath) {
+        ensureApkReadOnlyForApi34(primaryApkPath);
+        if (info == null) {
+            return;
+        }
+        if (info.sourceDir != null && !info.sourceDir.equals(primaryApkPath)) {
+            ensureApkReadOnlyForApi34(info.sourceDir);
+        }
+        if (info.publicSourceDir != null && !info.publicSourceDir.equals(primaryApkPath)) {
+            ensureApkReadOnlyForApi34(info.publicSourceDir);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && info.splitSourceDirs != null) {
+            for (String splitPath : info.splitSourceDirs) {
+                ensureApkReadOnlyForApi34(splitPath);
+            }
+        }
+    }
+
     public ClassLoader getClassLoader(ApplicationInfo appInfo) {
         if (appInfo == null) {
             return VirtualCore.get().getContext().getClassLoader();
@@ -358,10 +376,9 @@ public final class VClientImpl extends IVClient.Stub {
         }
         String earlyApkPath = info.apkPath != null ? info.apkPath
                 : (data.appInfo.sourceDir != null ? data.appInfo.sourceDir : data.appInfo.publicSourceDir);
-        ensureApkReadOnlyForApi34(earlyApkPath);
-        if (data.appInfo.sourceDir != null && !data.appInfo.sourceDir.equals(earlyApkPath)) {
-            ensureApkReadOnlyForApi34(data.appInfo.sourceDir);
-        }
+        ensureAppApksReadOnlyForApi34(data.appInfo, earlyApkPath);
+        Diagnostics.recordLaunchStage(packageName, bindUserId, Diagnostics.LaunchStage.CLIENT_BIND,
+                TAG, "Binding process=" + processName);
         data.processName = processName;
         data.providers = VPackageManager.get().queryContentProviders(processName, getVUid(), PackageManager.GET_META_DATA);
         if (data.appInfo.dataDir != null) {
@@ -495,7 +512,8 @@ public final class VClientImpl extends IVClient.Stub {
         try {
             SandXposed.injectXposedModule(context, packageName, processName);
         } catch (Throwable e) {
-            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, TAG,
+            Diagnostics.recordForPackage(Diagnostics.XPOSED_FRAMEWORK_INITIALIZATION_FAILED, TAG,
+                    packageName, bindUserId,
                     "Xposed module injection failed for " + packageName, e);
         }
 
@@ -517,6 +535,7 @@ public final class VClientImpl extends IVClient.Stub {
         }
         VirtualCore.get().getComponentDelegate().beforeApplicationCreate(mInitialApplication);
 
+        Throwable appCreateError = null;
         try {
             if (mInitialApplication != null) {
                 mInstrumentation.callApplicationOnCreate(mInitialApplication);
@@ -530,19 +549,23 @@ public final class VClientImpl extends IVClient.Stub {
             if (createdApp != null) {
                 mInitialApplication = createdApp;
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            appCreateError = e;
             String summary = "callApplicationOnCreate failed for " + (mInitialApplication != null ? mInitialApplication.getClass().getName() : packageName);
             Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
                     Diagnostics.APPLICATION_BIND_FAILED, TAG, packageName, bindUserId, summary, e);
+            Diagnostics.recordLaunchStage(packageName, bindUserId, Diagnostics.LaunchStage.LAUNCH_FAILED, TAG, rec.toString());
             Diagnostics.forwardLaunchDiagnosticToServer(packageName, bindUserId, rec.code, rec.toString());
-            if (mInitialApplication != null) {
+            if (mInitialApplication != null && e instanceof Exception) {
                 try {
                     mInstrumentation.onException(mInitialApplication, e);
                 } catch (Throwable ignored) {
                 }
             }
         }
-        VActivityManager.get().appDoneExecuting();
+        if (appCreateError == null) {
+            VActivityManager.get().appDoneExecuting();
+        }
         VirtualCore.get().getComponentDelegate().afterApplicationCreate(mInitialApplication);
         VLog.i(TAG, "Bound %s cleanly; canLaunchStandardClonedApps=%s, xposedOperational=%s",
                 packageName, SubsystemState.canLaunchStandardClonedApps(), SubsystemState.isXposedOperational());
@@ -858,10 +881,16 @@ public final class VClientImpl extends IVClient.Stub {
         Application app = null;
         if (loadedApk != null) {
             if (LoadedApk.makeApplication != null) {
-                app = LoadedApk.makeApplication.call(loadedApk, false, null);
+                try {
+                    app = LoadedApk.makeApplication.call(loadedApk, false, null);
+                } catch (Throwable ignored) {
+                }
             }
             if (app == null && LoadedApk.makeApplicationInner != null) {
-                app = LoadedApk.makeApplicationInner.call(loadedApk, false, null);
+                try {
+                    app = LoadedApk.makeApplicationInner.call(loadedApk, false, null);
+                } catch (Throwable ignored) {
+                }
             }
             if (app == null) {
                 try {
@@ -997,6 +1026,9 @@ public final class VClientImpl extends IVClient.Stub {
     }
 
     private void handleReceiver(ReceiverData data) {
+        if (data == null || data.resultData == null || data.component == null || data.intent == null) {
+            return;
+        }
         BroadcastReceiver.PendingResult result = data.resultData.build();
         try {
             if (!isBound()) {
@@ -1006,14 +1038,26 @@ public final class VClientImpl extends IVClient.Stub {
             Context receiverContext = ContextImpl.getReceiverRestrictedContext.call(context);
             String className = data.component.getClassName();
             BroadcastReceiver receiver = (BroadcastReceiver) context.getClassLoader().loadClass(className).newInstance();
-            mirror.android.content.BroadcastReceiver.setPendingResult.call(receiver, result);
+            if (result != null && mirror.android.content.BroadcastReceiver.setPendingResult != null) {
+                mirror.android.content.BroadcastReceiver.setPendingResult.call(receiver, result);
+            }
             data.intent.setExtrasClassLoader(context.getClassLoader());
             if (data.intent.getComponent() == null) {
                 data.intent.setComponent(data.component);
             }
             receiver.onReceive(receiverContext, data.intent);
-            if (mirror.android.content.BroadcastReceiver.getPendingResult.call(receiver) != null) {
-                result.finish();
+            BroadcastReceiver.PendingResult activeResult =
+                    mirror.android.content.BroadcastReceiver.getPendingResult != null
+                            ? mirror.android.content.BroadcastReceiver.getPendingResult.call(receiver)
+                            : result;
+            if (activeResult != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.HONEYCOMB) {
+                    data.resultData.mResultCode = activeResult.getResultCode();
+                    data.resultData.mResultData = activeResult.getResultData();
+                    data.resultData.mResultExtras = activeResult.getResultExtras(false);
+                    data.resultData.mAbortBroadcast = activeResult.getAbortBroadcast();
+                }
+                activeResult.finish();
             }
         } catch (Exception e) {
             e.printStackTrace();

@@ -11,7 +11,9 @@ import android.os.Process;
 
 import com.lody.virtual.client.VClientImpl;
 import com.lody.virtual.client.core.VirtualCore;
+import com.lody.virtual.helper.Diagnostics;
 import com.lody.virtual.helper.compat.BundleCompat;
+import com.lody.virtual.os.VUserHandle;
 
 /**
  * @author Lody
@@ -35,10 +37,15 @@ public class StubContentProvider extends ContentProvider {
 	private Bundle initProcess(Bundle extras) {
 		ConditionVariable lock = VirtualCore.get().getInitLock();
 		if (lock != null) {
-			lock.block();
+			lock.block(5000L);
 		}
-		IBinder token = BundleCompat.getBinder(extras,"_VA_|_binder_");
-		int vuid = extras.getInt("_VA_|_vuid_");
+		IBinder token = extras != null ? BundleCompat.getBinder(extras, "_VA_|_binder_") : null;
+		int vuid = extras != null ? extras.getInt("_VA_|_vuid_") : 0;
+		String pkg = extras != null ? extras.getString("_VA_|_pkg_") : null;
+		String proc = extras != null ? extras.getString("_VA_|_process_") : null;
+		Diagnostics.recordLaunchStage(pkg, VUserHandle.getUserId(vuid),
+				Diagnostics.LaunchStage.STUB_PROVIDER_INIT, "StubContentProvider",
+				"process=" + proc + " pid=" + Process.myPid());
 		VClientImpl client = VClientImpl.get();
 		client.initProcess(token, vuid);
 		Bundle res = new Bundle();

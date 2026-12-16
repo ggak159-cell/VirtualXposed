@@ -65,4 +65,10 @@ public class BroadcastReceiver {
         public static RefObject<IBinder> mToken;
         public static RefInt mType;
     }
+
+    public static class PendingResultU {
+        public static Class<?> TYPE = RefClass.load(PendingResultU.class, android.content.BroadcastReceiver.PendingResult.class);
+        @MethodParams({int.class, String.class, Bundle.class, int.class, boolean.class, boolean.class, boolean.class, IBinder.class, int.class, int.class, int.class, String.class})
+        public static RefConstructor<android.content.BroadcastReceiver.PendingResult> ctor;
+    }
 }

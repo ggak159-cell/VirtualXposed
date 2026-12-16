@@ -222,11 +222,14 @@ public class NativeEngine {
             return false;
         }
         if (NativeMethods.gOpenDexFileNative == null) {
-            sLastError = "gOpenDexFileNative is unavailable on API " + Build.VERSION.SDK_INT + "; native VM patch skipped.";
+            sLastError = "gOpenDexFileNative is unavailable on API " + Build.VERSION.SDK_INT + "; optional native VM patch skipped.";
             VLog.w(TAG, sLastError);
-            SubsystemState.markDegraded(Subsystem.NATIVE_ENGINE, "libva++",
-                    sIoRedirectEnabled ? ("IO redirect active; " + sLastError) : sLastError);
-            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, null);
+            if (sIoRedirectEnabled) {
+                SubsystemState.markDegraded(Subsystem.NATIVE_ENGINE, "libva++",
+                        "IO redirect active; " + sLastError);
+            } else {
+                SubsystemState.markDegraded(Subsystem.NATIVE_ENGINE, "libva++", sLastError);
+            }
             return false;
         }
         Method[] methods = {NativeMethods.gOpenDexFileNative, NativeMethods.gCameraNativeSetup, NativeMethods.gAudioRecordNativeCheckPermission};
@@ -241,12 +244,16 @@ public class NativeEngine {
             sHookInstalled = hookOk;
             sEngineInitialized = hookOk;
             if (!hookOk) {
-                sLastError = "nativeLaunchEngine did not install ART method offset patches on API "
-                        + Build.VERSION.SDK_INT + " (likely opaque jmethodID or unsupported ArtMethod layout).";
+                sLastError = "nativeLaunchEngine skipped ART method offset patches on API "
+                        + Build.VERSION.SDK_INT + " (opaque jmethodID or unsupported ArtMethod layout).";
                 VLog.w(TAG, sLastError);
-                SubsystemState.markDegraded(Subsystem.NATIVE_ENGINE, "libva++",
-                        sIoRedirectEnabled ? ("IO redirect active; " + sLastError) : sLastError);
-                Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, null);
+                if (sIoRedirectEnabled) {
+                    SubsystemState.markDegraded(Subsystem.NATIVE_ENGINE, "libva++",
+                            "IO redirect active; " + sLastError);
+                } else {
+                    SubsystemState.markDegraded(Subsystem.NATIVE_ENGINE, "libva++", sLastError);
+                    Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, null);
+                }
             } else {
                 sLastError = null;
                 SubsystemState.markInitialized(Subsystem.NATIVE_ENGINE, "libva++",
@@ -259,7 +266,9 @@ public class NativeEngine {
             sLastError = "nativeLaunchEngine threw exception: " + e.getMessage();
             VLog.e(TAG, VLog.getStackTraceString(e));
             SubsystemState.markDegraded(Subsystem.NATIVE_ENGINE, "libva++", sLastError);
-            Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, e);
+            if (!sIoRedirectEnabled) {
+                Diagnostics.record(Diagnostics.NATIVE_ENGINE_INITIALIZATION_FAILED, sLastError, e);
+            }
             return false;
         }
     }
