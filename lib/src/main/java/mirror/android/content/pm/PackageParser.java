@@ -76,7 +76,7 @@ public class PackageParser {
     }
 
     public static class Service {
-        public static Class<?> TYPE = RefClass.load(Provider.class, "android.content.pm.PackageParser$Service");
+        public static Class<?> TYPE = RefClass.load(Service.class, "android.content.pm.PackageParser$Service");
         public static RefObject<ServiceInfo> info;
     }
 

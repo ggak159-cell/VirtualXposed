@@ -31,7 +31,10 @@ public class UserManagerStub extends BinderInvocationProxy {
         addMethodProxy(new ReplaceCallingPkgMethodProxy("getApplicationRestrictionsForUser"));
         addMethodProxy(new ResultStaticMethodProxy("getProfileParent", null));
         addMethodProxy(new ResultStaticMethodProxy("getUserIcon", null));
-        addMethodProxy(new ResultStaticMethodProxy("getUserInfo", UserInfo.ctor.newInstance(0, "Admin", UserInfo.FLAG_PRIMARY.get())));
+        Object adminUserInfo = (UserInfo.ctor != null && UserInfo.FLAG_PRIMARY != null)
+                ? UserInfo.ctor.newInstance(0, "Admin", UserInfo.FLAG_PRIMARY.get())
+                : null;
+        addMethodProxy(new ResultStaticMethodProxy("getUserInfo", adminUserInfo));
         addMethodProxy(new ResultStaticMethodProxy("getDefaultGuestRestrictions", null));
         addMethodProxy(new ResultStaticMethodProxy("setDefaultGuestRestrictions", null));
         addMethodProxy(new ResultStaticMethodProxy("removeRestrictions", null));

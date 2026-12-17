@@ -16,17 +16,42 @@ public class ParceledListSliceCompat {
 		return method != null && method.getReturnType() == ParceledListSlice.TYPE;
 	}
 
-	public static  Object create(List list) {
+	@SuppressWarnings("unchecked")
+	public static <T> List<T> getList(Object slice) {
+		if (slice == null) {
+			return null;
+		}
+		if (slice instanceof List) {
+			return (List<T>) slice;
+		}
+		if (ParceledListSlice.getList != null) {
+			return (List<T>) ParceledListSlice.getList.call(slice);
+		}
+		try {
+			return com.lody.virtual.helper.utils.Reflect.on(slice).call("getList").get();
+		} catch (Throwable ignored) {
+			return null;
+		}
+	}
+
+	public static Object create(List list) {
 		if (ParceledListSliceJBMR2.ctor != null) {
 			return ParceledListSliceJBMR2.ctor.newInstance(list);
-		} else {
+		} else if (ParceledListSlice.ctor != null) {
 			Object slice = ParceledListSlice.ctor.newInstance();
-			for (Object item : list) {
-				ParceledListSlice.append.call(slice, item);
+			if (slice != null) {
+				if (ParceledListSlice.append != null && list != null) {
+					for (Object item : list) {
+						ParceledListSlice.append.call(slice, item);
+					}
+				}
+				if (ParceledListSlice.setLastSlice != null) {
+					ParceledListSlice.setLastSlice.call(slice, true);
+				}
 			}
-			ParceledListSlice.setLastSlice.call(slice, true);
 			return slice;
 		}
+		return null;
 	}
 
 }

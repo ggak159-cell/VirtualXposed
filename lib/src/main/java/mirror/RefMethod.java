@@ -15,7 +15,8 @@ public class RefMethod<T> {
             Class<?>[] types = field.getAnnotation(MethodParams.class).value();
             for (int i = 0; i < types.length; i++) {
                 Class<?> clazz = types[i];
-                if (clazz.getClassLoader() == getClass().getClassLoader()) {
+                if (clazz.getClassLoader() == getClass().getClassLoader()
+                        && clazz.getName().startsWith("mirror.")) {
                     try {
                         Class.forName(clazz.getName());
                         Class<?> realClass = (Class<?>) clazz.getField("TYPE").get(null);
@@ -36,13 +37,51 @@ public class RefMethod<T> {
                     try {
                         type = Class.forName(typeNames[i]);
                     } catch (ClassNotFoundException e) {
-                        e.printStackTrace();
+                        if ("android.content.pm.PackageUserState".equals(typeNames[i])) {
+                            try {
+                                type = Class.forName("android.content.pm.pkg.FrameworkPackageUserState");
+                            } catch (ClassNotFoundException ignored) {
+                            }
+                        }
                     }
                 }
                 types[i] = type;
             }
-            this.method = cls.getDeclaredMethod(field.getName(), types);
-            this.method.setAccessible(true);
+            boolean allTypesResolved = true;
+            for (Class<?> t : types) {
+                if (t == null) {
+                    allTypesResolved = false;
+                    break;
+                }
+            }
+            if (allTypesResolved) {
+                try {
+                    this.method = cls.getDeclaredMethod(field.getName(), types);
+                } catch (Exception ignored) {
+                }
+            }
+            if (this.method == null) {
+                for (Method m : cls.getDeclaredMethods()) {
+                    if (m.getName().equals(field.getName()) && m.getParameterTypes().length == typeNames.length) {
+                        boolean compatible = true;
+                        Class<?>[] paramTypes = m.getParameterTypes();
+                        for (int j = 0; j < paramTypes.length; j++) {
+                            if (types[j] != null && !paramTypes[j].isAssignableFrom(types[j])
+                                    && !types[j].isAssignableFrom(paramTypes[j])) {
+                                compatible = false;
+                                break;
+                            }
+                        }
+                        if (compatible) {
+                            this.method = m;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (this.method != null) {
+                this.method.setAccessible(true);
+            }
         }
         else {
             for (Method method : cls.getDeclaredMethods()) {
@@ -59,6 +98,9 @@ public class RefMethod<T> {
     }
 
     public T call(Object receiver, Object... args) {
+        if (this.method == null) {
+            return null;
+        }
         try {
             return (T) this.method.invoke(receiver, args);
         } catch (InvocationTargetException e) {
@@ -74,6 +116,9 @@ public class RefMethod<T> {
     }
 
     public T callWithException(Object receiver, Object... args) throws Throwable {
+        if (this.method == null) {
+            throw new NoSuchMethodException("Target instance method is unresolved.");
+        }
         try {
             return (T) this.method.invoke(receiver, args);
         } catch (InvocationTargetException e) {
@@ -85,6 +130,6 @@ public class RefMethod<T> {
     }
 
     public Class<?>[] paramList() {
-        return method.getParameterTypes();
+        return method != null ? method.getParameterTypes() : new Class<?>[0];
     }
 }

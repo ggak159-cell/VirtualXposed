@@ -140,80 +140,97 @@ public final class InvocationStubManager {
 			return;
 		}
 		if (VirtualCore.get().isServerProcess()) {
-			addInjector(new ActivityManagerStub());
-			addInjector(new PackageManagerStub());
+			safeAddInjector("ActivityManagerStub", ActivityManagerStub::new);
+			safeAddInjector("PackageManagerStub", PackageManagerStub::new);
 			return;
 		}
 		if (VirtualCore.get().isVAppProcess()) {
-			addInjector(new LibCoreStub());
-			addInjector(new ActivityManagerStub());
-			addInjector(new PackageManagerStub());
-			addInjector(HCallbackStub.getDefault());
-			addInjector(new ISmsStub());
-			addInjector(new ISubStub());
-			addInjector(new DropBoxManagerStub());
-			addInjector(new NotificationManagerStub());
-			addInjector(new LocationManagerStub());
-			addInjector(new WindowManagerStub());
-			addInjector(new ClipBoardStub());
-			addInjector(new MountServiceStub());
-			addInjector(new BackupManagerStub());
-			addInjector(new TelephonyStub());
-			addInjector(new TelephonyRegistryStub());
-			addInjector(new PhoneSubInfoStub());
-			addInjector(new PowerManagerStub());
-			addInjector(new AppWidgetManagerStub());
-			addInjector(new AccountManagerStub());
-			addInjector(new AudioManagerStub());
-			addInjector(new SearchManagerStub());
-			addInjector(new ContentServiceStub());
-			addInjector(new ConnectivityStub());
+			safeAddInjector("LibCoreStub", LibCoreStub::new);
+			safeAddInjector("ActivityManagerStub", ActivityManagerStub::new);
+			safeAddInjector("PackageManagerStub", PackageManagerStub::new);
+			safeAddInjector("HCallbackStub", HCallbackStub::getDefault);
+			safeAddInjector("ISmsStub", ISmsStub::new);
+			safeAddInjector("ISubStub", ISubStub::new);
+			safeAddInjector("DropBoxManagerStub", DropBoxManagerStub::new);
+			safeAddInjector("NotificationManagerStub", NotificationManagerStub::new);
+			safeAddInjector("LocationManagerStub", LocationManagerStub::new);
+			safeAddInjector("WindowManagerStub", WindowManagerStub::new);
+			safeAddInjector("ClipBoardStub", ClipBoardStub::new);
+			safeAddInjector("MountServiceStub", MountServiceStub::new);
+			safeAddInjector("BackupManagerStub", BackupManagerStub::new);
+			safeAddInjector("TelephonyStub", TelephonyStub::new);
+			safeAddInjector("TelephonyRegistryStub", TelephonyRegistryStub::new);
+			safeAddInjector("PhoneSubInfoStub", PhoneSubInfoStub::new);
+			safeAddInjector("PowerManagerStub", PowerManagerStub::new);
+			safeAddInjector("AppWidgetManagerStub", AppWidgetManagerStub::new);
+			safeAddInjector("AccountManagerStub", AccountManagerStub::new);
+			safeAddInjector("AudioManagerStub", AudioManagerStub::new);
+			safeAddInjector("SearchManagerStub", SearchManagerStub::new);
+			safeAddInjector("ContentServiceStub", ContentServiceStub::new);
+			safeAddInjector("ConnectivityStub", ConnectivityStub::new);
 
 			if (Build.VERSION.SDK_INT >= JELLY_BEAN_MR2) {
-				addInjector(new VibratorStub());
-				addInjector(new WifiManagerStub());
-				addInjector(new BluetoothStub());
-				addInjector(new ContextHubServiceStub());
+				safeAddInjector("VibratorStub", VibratorStub::new);
+				safeAddInjector("WifiManagerStub", WifiManagerStub::new);
+				safeAddInjector("BluetoothStub", BluetoothStub::new);
+				safeAddInjector("ContextHubServiceStub", ContextHubServiceStub::new);
 			}
 			if (Build.VERSION.SDK_INT >= JELLY_BEAN_MR1) {
-				addInjector(new UserManagerStub());
+				safeAddInjector("UserManagerStub", UserManagerStub::new);
 			}
 
 			if (Build.VERSION.SDK_INT >= JELLY_BEAN_MR1) {
-				addInjector(new DisplayStub());
+				safeAddInjector("DisplayStub", DisplayStub::new);
 			}
 			if (Build.VERSION.SDK_INT >= LOLLIPOP) {
-				addInjector(new PersistentDataBlockServiceStub());
-				addInjector(new InputMethodManagerStub());
-				addInjector(new MmsStub());
-				addInjector(new SessionManagerStub());
-				addInjector(new JobServiceStub());
-				addInjector(new RestrictionStub());
+				safeAddInjector("PersistentDataBlockServiceStub", PersistentDataBlockServiceStub::new);
+				safeAddInjector("InputMethodManagerStub", InputMethodManagerStub::new);
+				safeAddInjector("MmsStub", MmsStub::new);
+				safeAddInjector("SessionManagerStub", SessionManagerStub::new);
+				safeAddInjector("JobServiceStub", JobServiceStub::new);
+				safeAddInjector("RestrictionStub", RestrictionStub::new);
 			}
 			if (Build.VERSION.SDK_INT >= KITKAT) {
-				addInjector(new AlarmManagerStub());
-				addInjector(new AppOpsManagerStub());
-				addInjector(new MediaRouterServiceStub());
+				safeAddInjector("AlarmManagerStub", AlarmManagerStub::new);
+				safeAddInjector("AppOpsManagerStub", AppOpsManagerStub::new);
+				safeAddInjector("MediaRouterServiceStub", MediaRouterServiceStub::new);
 			}
 			if (Build.VERSION.SDK_INT >= LOLLIPOP_MR1) {
-				addInjector(new GraphicsStatsStub());
-				addInjector(new UsageStatsManagerStub());
+				safeAddInjector("GraphicsStatsStub", GraphicsStatsStub::new);
+				safeAddInjector("UsageStatsManagerStub", UsageStatsManagerStub::new);
 			}
 			if (Build.VERSION.SDK_INT >= M) {
-				addInjector(new FingerprintManagerStub());
-				addInjector(new NetworkManagementStub());
+				safeAddInjector("FingerprintManagerStub", FingerprintManagerStub::new);
+				safeAddInjector("NetworkManagementStub", NetworkManagementStub::new);
 			}
 			if (Build.VERSION.SDK_INT >= N) {
-                addInjector(new WifiScannerStub());
-                addInjector(new ShortcutServiceStub());
-                addInjector(new DevicePolicyManagerStub());
-            }
-            if (Build.VERSION.SDK_INT >= 26) {
-				addInjector(new AutoFillManagerStub());
+				safeAddInjector("WifiScannerStub", WifiScannerStub::new);
+				safeAddInjector("ShortcutServiceStub", ShortcutServiceStub::new);
+				safeAddInjector("DevicePolicyManagerStub", DevicePolicyManagerStub::new);
+			}
+			if (Build.VERSION.SDK_INT >= 26) {
+				safeAddInjector("AutoFillManagerStub", AutoFillManagerStub::new);
 			}
 			if (Build.VERSION.SDK_INT >= 29) {
-				addInjector(new ActivityTaskManagerStub());
+				safeAddInjector("ActivityTaskManagerStub", ActivityTaskManagerStub::new);
 			}
+		}
+	}
+
+	private interface InjectorFactory {
+		IInjector create() throws Throwable;
+	}
+
+	private void safeAddInjector(String name, InjectorFactory factory) {
+		try {
+			IInjector injector = factory.create();
+			if (injector != null) {
+				addInjector(injector);
+			}
+		} catch (Throwable e) {
+			VLog.w(TAG, "Optional injector init skipped (%s): %s", name, e.getMessage());
+			Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED, TAG,
+					"Failed constructing injector " + name, e);
 		}
 	}
 

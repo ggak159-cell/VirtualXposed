@@ -20,16 +20,23 @@ public abstract class BinderInvocationProxy extends MethodInvocationProxy<Binder
 	}
 
 	public BinderInvocationProxy(RefStaticMethod<IInterface> asInterfaceMethod, String serviceName) {
-		this(new BinderInvocationStub(asInterfaceMethod, ServiceManager.getService.call(serviceName)), serviceName);
+		this(new BinderInvocationStub(asInterfaceMethod, getSystemServiceBinder(serviceName)), serviceName);
 	}
 
 	public BinderInvocationProxy(Class<?> stubClass, String serviceName) {
-		this(new BinderInvocationStub(stubClass, ServiceManager.getService.call(serviceName)), serviceName);
+		this(new BinderInvocationStub(stubClass, getSystemServiceBinder(serviceName)), serviceName);
 	}
 
 	public BinderInvocationProxy(BinderInvocationStub hookDelegate, String serviceName) {
 		super(hookDelegate);
 		this.mServiceName = serviceName;
+	}
+
+	private static IBinder getSystemServiceBinder(String serviceName) {
+		if (serviceName == null || ServiceManager.getService == null) {
+			return null;
+		}
+		return ServiceManager.getService.call(serviceName);
 	}
 
 	@Override
@@ -39,7 +46,7 @@ public abstract class BinderInvocationProxy extends MethodInvocationProxy<Binder
 
 	@Override
 	public boolean isEnvBad() {
-		IBinder binder = ServiceManager.getService.call(mServiceName);
+		IBinder binder = getSystemServiceBinder(mServiceName);
 		return binder != null && getInvocationStub() != binder;
 	}
 }

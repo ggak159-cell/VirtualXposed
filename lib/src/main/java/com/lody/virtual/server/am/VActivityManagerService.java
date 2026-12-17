@@ -41,6 +41,7 @@ import com.lody.virtual.helper.collection.SparseArray;
 import com.lody.virtual.helper.compat.ActivityManagerCompat;
 import com.lody.virtual.helper.compat.ApplicationThreadCompat;
 import com.lody.virtual.helper.compat.BundleCompat;
+import com.lody.virtual.helper.compat.ContentProviderCompat;
 import com.lody.virtual.helper.compat.IApplicationThreadCompat;
 import com.lody.virtual.helper.utils.ComponentUtils;
 import com.lody.virtual.helper.utils.VLog;
@@ -857,35 +858,56 @@ public class VActivityManagerService implements IActivityManager {
 
 
     private boolean attachClient(int pid, final IBinder clientBinder) {
+        return attachClient(null, pid, clientBinder);
+    }
+
+    private boolean attachClient(ProcessRecord targetApp, int pid, final IBinder clientBinder) {
         final IVClient client = IVClient.Stub.asInterface(clientBinder);
         if (client == null) {
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
-                    "attachClient: IVClient binder null for pid=" + pid, (String) null);
+            String reason = "attachClient: IVClient binder null for pid=" + pid;
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, reason, (String) null);
+            if (targetApp != null && targetApp.info != null) {
+                Diagnostics.recordForPackage(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
+                        targetApp.info.packageName, targetApp.userId, reason, (String) null);
+            }
             killProcess(pid);
             return false;
         }
         IInterface thread = null;
+        Throwable appThreadErr = null;
         try {
-            thread = ApplicationThreadCompat.asInterface(client.getAppThread());
+            IBinder appThreadBinder = client.getAppThread();
+            if (appThreadBinder != null) {
+                thread = ApplicationThreadCompat.asInterface(appThreadBinder);
+            }
         } catch (RemoteException e) {
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
-                    "attachClient: getAppThread failed for pid=" + pid, e);
+            appThreadErr = e;
         }
         if (thread == null) {
+            String reason = "attachClient: ApplicationThread could not be resolved for pid=" + pid;
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, reason, appThreadErr);
+            if (targetApp != null && targetApp.info != null) {
+                Diagnostics.recordForPackage(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
+                        targetApp.info.packageName, targetApp.userId, reason, appThreadErr);
+            }
             killProcess(pid);
             return false;
         }
-        ProcessRecord app = null;
-        try {
-            IBinder token = client.getToken();
-            if (token instanceof ProcessRecord) {
-                app = (ProcessRecord) token;
+        ProcessRecord app = targetApp;
+        if (app == null) {
+            try {
+                IBinder token = client.getToken();
+                if (token instanceof ProcessRecord) {
+                    app = (ProcessRecord) token;
+                }
+            } catch (RemoteException e) {
+                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
+                        "attachClient: getToken failed for pid=" + pid, e);
             }
-        } catch (RemoteException e) {
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
-                    "attachClient: getToken failed for pid=" + pid, e);
         }
         if (app == null) {
+            String reason = "attachClient: ProcessRecord could not be resolved for pid=" + pid;
+            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, reason, (String) null);
             killProcess(pid);
             return false;
         }
@@ -900,6 +922,20 @@ public class VActivityManagerService implements IActivityManager {
             }, 0);
         } catch (RemoteException e) {
             VLog.w(TAG, "linkToDeath failed for pid=%d: %s", pid, e.getMessage());
+        }
+        ProcessRecord staleByName;
+        ProcessRecord staleByPid;
+        synchronized (mPidsSelfLocked) {
+            synchronized (mProcessNames) {
+                staleByName = mProcessNames.get(app.processName, app.vuid);
+                staleByPid = mPidsSelfLocked.get(pid);
+            }
+        }
+        if (staleByName != null && staleByName != app) {
+            onProcessDead(staleByName);
+        }
+        if (staleByPid != null && staleByPid != app && staleByPid != staleByName) {
+            onProcessDead(staleByPid);
         }
         app.client = client;
         app.appThread = thread;
@@ -1038,18 +1074,36 @@ public class VActivityManagerService implements IActivityManager {
             }
             onProcessDead(app);
         }
-        int vpid = queryFreeStubProcessLocked();
-        if (vpid == -1) {
-            return null;
+        Set<Integer> failedVpids = null;
+        int maxAttempts = Math.min(3, Math.max(1, VASettings.STUB_COUNT));
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
+            int vpid = queryFreeStubProcessLocked(failedVpids);
+            if (vpid == -1) {
+                Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                        Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, packageName, userId,
+                        "No free stub process slots left for " + processName, (String) null);
+                reportLaunchDiagnostic(packageName, userId, rec.code, rec.toString());
+                return null;
+            }
+            Diagnostics.recordLaunchStage(packageName, userId,
+                    Diagnostics.LaunchStage.PROCESS_START, TAG,
+                    "Starting process=" + processName + " vpid=" + vpid);
+            app = performStartProcessLocked(uid, vpid, info, processName);
+            if (app != null) {
+                app.pkgList.add(info.packageName);
+                return app;
+            }
+            if (failedVpids == null) {
+                failedVpids = new HashSet<>();
+            }
+            failedVpids.add(vpid);
+            Diagnostics.DiagnosticRecord lastPkgErr = Diagnostics.getLastErrorForPackage(packageName);
+            if (lastPkgErr != null && lastPkgErr.summary != null
+                    && lastPkgErr.summary.contains("not registered in host manifest")) {
+                break;
+            }
         }
-        Diagnostics.recordLaunchStage(packageName, userId,
-                Diagnostics.LaunchStage.PROCESS_START, TAG,
-                "Starting process=" + processName + " vpid=" + vpid);
-        app = performStartProcessLocked(uid, vpid, info, processName);
-        if (app != null) {
-            app.pkgList.add(info.packageName);
-        }
-        return app;
+        return null;
     }
 
     private void sendFirstLaunchBroadcast(PackageSetting ps, int userId) {
@@ -1073,49 +1127,96 @@ public class VActivityManagerService implements IActivityManager {
     }
 
     private ProcessRecord performStartProcessLocked(int vuid, int vpid, ApplicationInfo info, String processName) {
+        int userId = getUserId(vuid);
+        Context hostContext = VirtualCore.get().getContext();
+        VASettings.ensureAuthoritiesInitialized(hostContext);
+        String authority = VASettings.getStubAuthority(vpid);
+        String manifestError = VASettings.validateStubAuthority(hostContext, authority);
+        if (manifestError != null) {
+            com.lody.virtual.helper.SubsystemState.markFailed(
+                    com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
+                    "VActivityManagerService", manifestError);
+            Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                    Diagnostics.PROVIDER_INITIALIZATION_FAILED, TAG, info.packageName, userId,
+                    manifestError, (String) null);
+            reportLaunchDiagnostic(info.packageName, userId, rec.code, rec.toString());
+            return null;
+        }
+
         ProcessRecord app = new ProcessRecord(info, processName, vuid, vpid);
         Bundle extras = new Bundle();
         BundleCompat.putBinder(extras, "_VA_|_binder_", app);
         extras.putInt("_VA_|_vuid_", vuid);
         extras.putString("_VA_|_process_", processName);
         extras.putString("_VA_|_pkg_", info.packageName);
-        String authority = VASettings.getStubAuthority(vpid);
-        Bundle res = null;
+
+        ContentProviderCompat.CallResult callResult;
         try {
-            res = ProviderCall.call(authority, "_VA_|_init_process_", null, extras);
+            callResult = ProviderCall.callWithResult(authority, "_VA_|_init_process_", null, extras);
         } catch (Throwable t) {
+            app.dead = true;
+            app.lock.open();
             com.lody.virtual.helper.SubsystemState.markFailed(
                     com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
                     "VActivityManagerService",
                     "ProviderCall failed for " + info.packageName + ": " + t.getMessage());
             Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
-                    Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, info.packageName, getUserId(vuid),
+                    Diagnostics.PROVIDER_INITIALIZATION_FAILED, TAG, info.packageName, userId,
                     "ProviderCall failed for authority=" + authority + " pkg=" + info.packageName, t);
-            reportLaunchDiagnostic(info.packageName, getUserId(vuid), rec.code, rec.toString());
+            reportLaunchDiagnostic(info.packageName, userId, rec.code, rec.toString());
             return null;
         }
-        if (res == null) {
+        Bundle res = callResult != null ? callResult.bundle : null;
+        if (callResult == null || !callResult.isSuccess() || res == null) {
+            app.dead = true;
+            app.lock.open();
+            String reason = callResult != null && callResult.failureReason != null
+                    ? callResult.failureReason
+                    : ("ProviderCall returned null for authority=" + authority + " pkg=" + info.packageName);
+            Throwable cause = callResult != null ? callResult.error : null;
             com.lody.virtual.helper.SubsystemState.markFailed(
                     com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
-                    "VActivityManagerService",
-                    "ProviderCall returned null for " + info.packageName);
-            Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
-                    Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, info.packageName, getUserId(vuid),
-                    "ProviderCall returned null for authority=" + authority + " pkg=" + info.packageName, (String) null);
-            reportLaunchDiagnostic(info.packageName, getUserId(vuid), rec.code, rec.toString());
+                    "VActivityManagerService", reason);
+            Diagnostics.DiagnosticRecord rec = cause != null
+                    ? Diagnostics.recordForPackage(Diagnostics.PROVIDER_INITIALIZATION_FAILED, TAG,
+                    info.packageName, userId, reason + " pkg=" + info.packageName, cause)
+                    : Diagnostics.recordForPackage(Diagnostics.PROVIDER_INITIALIZATION_FAILED, TAG,
+                    info.packageName, userId, reason + " pkg=" + info.packageName, (String) null);
+            reportLaunchDiagnostic(info.packageName, userId, rec.code, rec.toString());
             return null;
         }
-        int pid = res.getInt("_VA_|_pid_");
+        int pid = res.getInt("_VA_|_pid_", -1);
         IBinder clientBinder = BundleCompat.getBinder(res, "_VA_|_client_");
-        if (!attachClient(pid, clientBinder)) {
+        if (pid <= 0 || clientBinder == null) {
+            app.dead = true;
+            app.lock.open();
+            String reason = "StubContentProvider returned incomplete init payload (pid=" + pid
+                    + ", binder=" + (clientBinder != null) + ") for authority=" + authority
+                    + " pkg=" + info.packageName;
+            com.lody.virtual.helper.SubsystemState.markFailed(
+                    com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
+                    "VActivityManagerService", reason);
+            Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                    Diagnostics.PROVIDER_INITIALIZATION_FAILED, TAG, info.packageName, userId,
+                    reason, (String) null);
+            reportLaunchDiagnostic(info.packageName, userId, rec.code, rec.toString());
+            return null;
+        }
+        if (!attachClient(app, pid, clientBinder)) {
+            app.dead = true;
+            app.lock.open();
+            Diagnostics.DiagnosticRecord lastErr = Diagnostics.getLastErrorForPackage(info.packageName);
+            String reason = lastErr != null && lastErr.summary != null
+                    ? lastErr.summary
+                    : ("attachClient failed for pkg=" + info.packageName + " process=" + processName + " vpid=" + vpid);
             com.lody.virtual.helper.SubsystemState.markFailed(
                     com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
                     "VActivityManagerService",
-                    "attachClient failed for " + info.packageName);
+                    reason);
             Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
-                    Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, info.packageName, getUserId(vuid),
-                    "attachClient failed for pkg=" + info.packageName + " process=" + processName + " vpid=" + vpid, (String) null);
-            reportLaunchDiagnostic(info.packageName, getUserId(vuid), rec.code, rec.toString());
+                    Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, info.packageName, userId,
+                    reason, (String) null);
+            reportLaunchDiagnostic(info.packageName, userId, rec.code, rec.toString());
             return null;
         }
         com.lody.virtual.helper.SubsystemState.markInitialized(
@@ -1126,8 +1227,15 @@ public class VActivityManagerService implements IActivityManager {
     }
 
     private int queryFreeStubProcessLocked() {
+        return queryFreeStubProcessLocked(null);
+    }
+
+    private int queryFreeStubProcessLocked(Set<Integer> excludedVpids) {
         synchronized (mPidsSelfLocked) {
             for (int vpid = 0; vpid < VASettings.STUB_COUNT; vpid++) {
+                if (excludedVpids != null && excludedVpids.contains(vpid)) {
+                    continue;
+                }
                 int N = mPidsSelfLocked.size();
                 boolean using = false;
                 while (N-- > 0) {

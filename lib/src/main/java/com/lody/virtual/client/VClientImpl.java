@@ -269,7 +269,59 @@ public final class VClientImpl extends IVClient.Stub {
 
     @Override
     public IBinder getAppThread() {
-        return ActivityThread.getApplicationThread.call(VirtualCore.mainThread());
+        Object mainThread = VirtualCore.mainThread();
+        if (mainThread == null) {
+            if (ActivityThread.currentActivityThread != null) {
+                try {
+                    mainThread = ActivityThread.currentActivityThread.call();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (mainThread == null) {
+            try {
+                mainThread = com.lody.virtual.helper.utils.Reflect.on("android.app.ActivityThread").call("currentActivityThread").get();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (mainThread == null) {
+            return null;
+        }
+        if (ActivityThread.getApplicationThread != null) {
+            try {
+                Binder b = ActivityThread.getApplicationThread.call(mainThread);
+                if (b != null) {
+                    return b;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            Object res = com.lody.virtual.helper.utils.Reflect.on(mainThread).call("getApplicationThread").get();
+            if (res instanceof IBinder) {
+                return (IBinder) res;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            java.lang.reflect.Method m = mainThread.getClass().getMethod("getApplicationThread");
+            m.setAccessible(true);
+            Object res = m.invoke(mainThread);
+            if (res instanceof IBinder) {
+                return (IBinder) res;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            java.lang.reflect.Field f = mainThread.getClass().getDeclaredField("mAppThread");
+            f.setAccessible(true);
+            Object res = f.get(mainThread);
+            if (res instanceof IBinder) {
+                return (IBinder) res;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     @Override
@@ -283,24 +335,47 @@ public final class VClientImpl extends IVClient.Stub {
     }
 
     private void handleNewIntent(NewIntentData data) {
+        if (data == null) {
+            return;
+        }
         Intent intent;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-            intent = ReferrerIntent.ctor.newInstance(data.intent, data.creator);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 && ReferrerIntent.ctor != null) {
+            Intent built = ReferrerIntent.ctor.newInstance(data.intent, data.creator);
+            intent = built != null ? built : data.intent;
         } else {
             intent = data.intent;
         }
+        Object mainThread = VirtualCore.mainThread();
+        if (mainThread == null) {
+            return;
+        }
+        List<Intent> intents = Collections.singletonList(intent);
         if (ActivityThread.performNewIntents != null) {
-            ActivityThread.performNewIntents.call(
-                    VirtualCore.mainThread(),
-                    data.token,
-                    Collections.singletonList(intent)
-            );
-        } else {
-            ActivityThreadNMR1.performNewIntents.call(
-                    VirtualCore.mainThread(),
-                    data.token,
-                    Collections.singletonList(intent),
-                    true);
+            ActivityThread.performNewIntents.call(mainThread, data.token, intents);
+            return;
+        }
+        if (ActivityThreadNMR1.performNewIntents != null) {
+            ActivityThreadNMR1.performNewIntents.call(mainThread, data.token, intents, true);
+            return;
+        }
+        // Android 14/15+: performNewIntents removed; resolve ActivityClientRecord via mActivities and call handleNewIntent/deliverNewIntents
+        try {
+            Map<IBinder, ?> activities = ActivityThread.mActivities != null
+                    ? ActivityThread.mActivities.get(mainThread)
+                    : null;
+            Object record = (activities != null && data.token != null) ? activities.get(data.token) : null;
+            if (record != null) {
+                try {
+                    com.lody.virtual.helper.utils.Reflect.on(mainThread).call("handleNewIntent", record, intents);
+                    return;
+                } catch (Throwable ignored) {
+                    com.lody.virtual.helper.utils.Reflect.on(mainThread).call("deliverNewIntents", record, intents);
+                    return;
+                }
+            }
+        } catch (Throwable t) {
+            Diagnostics.record(Diagnostics.FRAMEWORK_HOOK_FAILED, TAG,
+                    "handleNewIntent fallback failed on API " + Build.VERSION.SDK_INT, t);
         }
     }
 
@@ -431,23 +506,27 @@ public final class VClientImpl extends IVClient.Stub {
         }
 
         if (codeCacheDir != null) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-                if (HardwareRenderer.setupDiskCache != null) {
-                    HardwareRenderer.setupDiskCache.call(codeCacheDir);
+            try {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+                    if (HardwareRenderer.setupDiskCache != null) {
+                        HardwareRenderer.setupDiskCache.call(codeCacheDir);
+                    }
+                } else {
+                    if (ThreadedRenderer.setupDiskCache != null) {
+                        ThreadedRenderer.setupDiskCache.call(codeCacheDir);
+                    }
                 }
-            } else {
-                if (ThreadedRenderer.setupDiskCache != null) {
-                    ThreadedRenderer.setupDiskCache.call(codeCacheDir);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    if (RenderScriptCacheDir.setupDiskCache != null) {
+                        RenderScriptCacheDir.setupDiskCache.call(codeCacheDir);
+                    }
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+                    if (RenderScript.setupDiskCache != null) {
+                        RenderScript.setupDiskCache.call(codeCacheDir);
+                    }
                 }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                if (RenderScriptCacheDir.setupDiskCache != null) {
-                    RenderScriptCacheDir.setupDiskCache.call(codeCacheDir);
-                }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
-                if (RenderScript.setupDiskCache != null) {
-                    RenderScript.setupDiskCache.call(codeCacheDir);
-                }
+            } catch (Throwable t) {
+                VLog.w(TAG, "setupDiskCache ignored on API %d: %s", Build.VERSION.SDK_INT, t.getMessage());
             }
         }
         Object boundApp = fixBoundApp(mBoundApplication);
@@ -806,13 +885,20 @@ public final class VClientImpl extends IVClient.Stub {
         if (mTempLock != null) {
             mTempLock.block();
         }
+        if (info == null || info.authority == null) {
+            return null;
+        }
         if (!isBound()) {
             VClientImpl.get().bindApplication(info.packageName, info.processName);
         }
         IInterface provider = null;
         String[] authorities = info.authority.split(";");
         String authority = authorities.length == 0 ? info.authority : authorities[0];
-        ContentResolver resolver = VirtualCore.get().getContext().getContentResolver();
+        Context hostCtx = VirtualCore.get().getContext();
+        ContentResolver resolver = hostCtx != null ? hostCtx.getContentResolver() : null;
+        if (resolver == null) {
+            return null;
+        }
         ContentProviderClient client = null;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
@@ -820,12 +906,22 @@ public final class VClientImpl extends IVClient.Stub {
             } else {
                 client = resolver.acquireContentProviderClient(authority);
             }
+            if (client != null && mirror.android.content.ContentProviderClient.mContentProvider != null) {
+                provider = mirror.android.content.ContentProviderClient.mContentProvider.get(client);
+            }
         } catch (Throwable e) {
             e.printStackTrace();
-        }
-        if (client != null) {
-            provider = mirror.android.content.ContentProviderClient.mContentProvider.get(client);
-            client.release();
+        } finally {
+            if (client != null) {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        client.close();
+                    } else {
+                        client.release();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
         }
         return provider != null ? provider.asBinder() : null;
     }
@@ -841,10 +937,19 @@ public final class VClientImpl extends IVClient.Stub {
             return;
         }
         for (Object clientRecord : clientMap.values()) {
+            if (clientRecord == null) {
+                continue;
+            }
             if (BuildCompat.isOreo()) {
+                if (ActivityThread.ProviderClientRecordJB.mProvider == null
+                        || ActivityThread.ProviderClientRecordJB.mHolder == null
+                        || ContentProviderHolderOreo.info == null
+                        || ContentProviderHolderOreo.provider == null) {
+                    continue;
+                }
                 IInterface provider = ActivityThread.ProviderClientRecordJB.mProvider.get(clientRecord);
                 Object holder = ActivityThread.ProviderClientRecordJB.mHolder.get(clientRecord);
-                if (holder == null) {
+                if (holder == null || provider == null) {
                     continue;
                 }
                 ProviderInfo info = ContentProviderHolderOreo.info.get(holder);
@@ -854,9 +959,15 @@ public final class VClientImpl extends IVClient.Stub {
                     ContentProviderHolderOreo.provider.set(holder, provider);
                 }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+                if (ActivityThread.ProviderClientRecordJB.mProvider == null
+                        || ActivityThread.ProviderClientRecordJB.mHolder == null
+                        || IActivityManager.ContentProviderHolder.info == null
+                        || IActivityManager.ContentProviderHolder.provider == null) {
+                    continue;
+                }
                 IInterface provider = ActivityThread.ProviderClientRecordJB.mProvider.get(clientRecord);
                 Object holder = ActivityThread.ProviderClientRecordJB.mHolder.get(clientRecord);
-                if (holder == null) {
+                if (holder == null || provider == null) {
                     continue;
                 }
                 ProviderInfo info = IActivityManager.ContentProviderHolder.info.get(holder);
@@ -866,6 +977,10 @@ public final class VClientImpl extends IVClient.Stub {
                     IActivityManager.ContentProviderHolder.provider.set(holder, provider);
                 }
             } else {
+                if (ActivityThread.ProviderClientRecord.mName == null
+                        || ActivityThread.ProviderClientRecord.mProvider == null) {
+                    continue;
+                }
                 String authority = ActivityThread.ProviderClientRecord.mName.get(clientRecord);
                 IInterface provider = ActivityThread.ProviderClientRecord.mProvider.get(clientRecord);
                 if (provider != null && authority != null && !authority.startsWith(VASettings.STUB_CP_AUTHORITY)) {
@@ -1034,8 +1149,16 @@ public final class VClientImpl extends IVClient.Stub {
             if (!isBound()) {
                 bindApplication(data.component.getPackageName(), data.processName);
             }
+            if (mInitialApplication == null) {
+                return;
+            }
             Context context = mInitialApplication.getBaseContext();
-            Context receiverContext = ContextImpl.getReceiverRestrictedContext.call(context);
+            Context receiverContext = ContextImpl.getReceiverRestrictedContext != null
+                    ? ContextImpl.getReceiverRestrictedContext.call(context)
+                    : context;
+            if (receiverContext == null) {
+                receiverContext = context;
+            }
             String className = data.component.getClassName();
             BroadcastReceiver receiver = (BroadcastReceiver) context.getClassLoader().loadClass(className).newInstance();
             if (result != null && mirror.android.content.BroadcastReceiver.setPendingResult != null) {

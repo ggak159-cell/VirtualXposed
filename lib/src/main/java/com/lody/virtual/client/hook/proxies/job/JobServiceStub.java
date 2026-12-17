@@ -131,14 +131,24 @@ public class JobServiceStub extends BinderInvocationProxy {
     }
 
     private Object redirect(Object item, String pkg) {
-        if (item == null) {
-            return null;
+        if (item == null || JobWorkItem.getIntent == null || JobWorkItem.ctor == null) {
+            return item;
         }
-        Intent redirectIntentSender = ComponentUtils.redirectIntentSender(4, pkg, (Intent) JobWorkItem.getIntent.call(item, new Object[0]), null);
+        Intent originIntent = (Intent) JobWorkItem.getIntent.call(item, new Object[0]);
+        Intent redirectIntentSender = ComponentUtils.redirectIntentSender(4, pkg, originIntent, null);
         Object newInstance = JobWorkItem.ctor.newInstance(redirectIntentSender);
-        JobWorkItem.mWorkId.set(newInstance, JobWorkItem.mWorkId.get(item));
-        JobWorkItem.mGrants.set(newInstance, JobWorkItem.mGrants.get(item));
-        JobWorkItem.mDeliveryCount.set(newInstance, JobWorkItem.mDeliveryCount.get(item));
+        if (newInstance == null) {
+            return item;
+        }
+        if (JobWorkItem.mWorkId != null) {
+            JobWorkItem.mWorkId.set(newInstance, JobWorkItem.mWorkId.get(item));
+        }
+        if (JobWorkItem.mGrants != null) {
+            JobWorkItem.mGrants.set(newInstance, JobWorkItem.mGrants.get(item));
+        }
+        if (JobWorkItem.mDeliveryCount != null) {
+            JobWorkItem.mDeliveryCount.set(newInstance, JobWorkItem.mDeliveryCount.get(item));
+        }
         return newInstance;
     }
 }

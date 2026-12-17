@@ -100,19 +100,21 @@ public class BroadcastSystem {
      */
     private void fuckHuaWeiVerifier() {
 
-        if (LoadedApkHuaWei.mReceiverResource != null) {
+        if (LoadedApkHuaWei.mReceiverResource != null && ContextImpl.mPackageInfo != null) {
             Object packageInfo = ContextImpl.mPackageInfo.get(mContext);
             if (packageInfo != null) {
                 Object receiverResource = LoadedApkHuaWei.mReceiverResource.get(packageInfo);
                 if (receiverResource != null) {
                     if (Build.VERSION.SDK_INT >= 26) {
                         Map<Integer, List<String>> whiteListMap = Reflect.on(receiverResource).get("mWhiteListMap");
-                        List<String> whiteList = whiteListMap.get(0);
-                        if (whiteList == null) {
-                            whiteList = new ArrayList<>();
-                            whiteListMap.put(0, whiteList);
+                        if (whiteListMap != null) {
+                            List<String> whiteList = whiteListMap.get(0);
+                            if (whiteList == null) {
+                                whiteList = new ArrayList<>();
+                                whiteListMap.put(0, whiteList);
+                            }
+                            whiteList.add(mContext.getPackageName());
                         }
-                        whiteList.add(mContext.getPackageName());
                     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                         if (ReceiverResourceN.mWhiteList != null) {
                             List<String> whiteList = ReceiverResourceN.mWhiteList.get(receiverResource);

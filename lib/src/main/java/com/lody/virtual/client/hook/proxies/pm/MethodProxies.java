@@ -455,7 +455,7 @@ class MethodProxies {
             } catch (Throwable ignored) {
             }
             if (_hostResult != null) {
-                List<ResolveInfo> hostResult = slice ? (List) ParceledListSlice.getList.call(_hostResult)
+                List<ResolveInfo> hostResult = slice ? ParceledListSliceCompat.getList(_hostResult)
                         : (List) _hostResult;
                 if (hostResult != null) {
                     Iterator<ResolveInfo> iterator = hostResult.iterator();
@@ -542,7 +542,7 @@ class MethodProxies {
             } catch (Throwable ignored) {
             }
             if (_hostResult != null) {
-                List<ResolveInfo> hostResult = slice ? (List) ParceledListSlice.getList.call(_hostResult)
+                List<ResolveInfo> hostResult = slice ? ParceledListSliceCompat.getList(_hostResult)
                         : (List) _hostResult;
                 if (hostResult != null) {
                     Iterator<ResolveInfo> iterator = hostResult.iterator();
@@ -1133,7 +1133,7 @@ class MethodProxies {
             } catch (Throwable ignored) {
             }
             List<ResolveInfo> hostResult = _hostResult != null
-                    ? (slice ? (List) ParceledListSlice.getList.call(_hostResult) : (List) _hostResult)
+                    ? (slice ? ParceledListSliceCompat.getList(_hostResult) : (List) _hostResult)
                     : null;
             if (hostResult != null) {
                 Iterator<ResolveInfo> iterator = hostResult.iterator();
@@ -1243,7 +1243,7 @@ class MethodProxies {
             } catch (Throwable ignored) {
             }
             List<ResolveInfo> hostResult = _hostResult != null
-                    ? (slice ? (List) ParceledListSlice.getList.call(_hostResult) : (List) _hostResult)
+                    ? (slice ? ParceledListSliceCompat.getList(_hostResult) : (List) _hostResult)
                     : null;
             if (hostResult != null) {
                 Iterator<ResolveInfo> iterator = hostResult.iterator();

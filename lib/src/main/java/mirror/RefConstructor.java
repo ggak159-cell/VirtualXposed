@@ -12,14 +12,12 @@ public class RefConstructor<T> {
             ctor = cls.getDeclaredConstructor(types);
         } else if (field.isAnnotationPresent(MethodReflectParams.class)) {
             String[] values = field.getAnnotation(MethodReflectParams.class).value();
-            Class[] parameterTypes = new Class[values.length];
-            int N = 0;
-            while (N < values.length) {
+            Class<?>[] parameterTypes = new Class<?>[values.length];
+            for (int i = 0; i < values.length; i++) {
                 try {
-                    parameterTypes[N] = Class.forName(values[N]);
-                    N++;
+                    parameterTypes[i] = Class.forName(values[i]);
                 } catch (Exception e) {
-                    e.printStackTrace();
+                    throw new NoSuchMethodException(cls.getName() + "<init>(" + values[i] + ")");
                 }
             }
             ctor = cls.getDeclaredConstructor(parameterTypes);
@@ -32,6 +30,9 @@ public class RefConstructor<T> {
     }
 
     public T newInstance() {
+        if (ctor == null) {
+            return null;
+        }
         try {
             return (T) ctor.newInstance();
         } catch (Exception e) {
@@ -40,6 +41,9 @@ public class RefConstructor<T> {
     }
 
     public T newInstance(Object... params) {
+        if (ctor == null) {
+            return null;
+        }
         try {
             return (T) ctor.newInstance(params);
         } catch (Exception e) {

@@ -55,9 +55,21 @@ public class ServiceManagerNative {
                     if (context == null) {
                         return null;
                     }
+                    com.lody.virtual.client.stub.VASettings.ensureAuthoritiesInitialized(context);
+                    com.lody.virtual.helper.compat.ContentProviderCompat.CallResult lastResult = null;
                     for (int retry = 0; retry < 15 && (sFetcher == null || sFetcherBinder == null || !sFetcherBinder.isBinderAlive()); retry++) {
                         try {
-                            Bundle response = new ProviderCall.Builder(context, SERVICE_CP_AUTH).methodName("@").call();
+                            lastResult = new ProviderCall.Builder(context, SERVICE_CP_AUTH)
+                                    .methodName("@")
+                                    .callWithResult();
+                            Bundle response = lastResult != null ? lastResult.bundle : null;
+                            if (lastResult != null && lastResult.hasErrorBundle()) {
+                                Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, TAG,
+                                        lastResult.failureReason != null ? lastResult.failureReason
+                                                : lastResult.getBundleErrorMessage(),
+                                        lastResult.error);
+                                break;
+                            }
                             if (response != null) {
                                 IBinder binder = BundleCompat.getBinder(response, "_VA_|_binder_");
                                 if (binder != null && binder.isBinderAlive()) {
@@ -74,6 +86,11 @@ public class ServiceManagerNative {
                             android.os.SystemClock.sleep(150);
                         }
                     }
+                    if (sFetcher == null && lastResult != null && !lastResult.isSuccess()) {
+                        Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, TAG,
+                                "BinderProvider call failed for authority=" + SERVICE_CP_AUTH + ": " + lastResult.failureReason,
+                                lastResult.error);
+                    }
                 }
             }
         }
@@ -85,10 +102,22 @@ public class ServiceManagerNative {
         if (context == null) {
             return;
         }
+        com.lody.virtual.client.stub.VASettings.ensureAuthoritiesInitialized(context);
         try {
-            new ProviderCall.Builder(context, SERVICE_CP_AUTH).methodName("ensure_created").call();
+            com.lody.virtual.helper.compat.ContentProviderCompat.CallResult result =
+                    new ProviderCall.Builder(context, SERVICE_CP_AUTH)
+                            .methodName("ensure_created")
+                            .callWithResult();
+            if (!result.isSuccess()) {
+                VLog.w(TAG, "ensureServerStarted failed: %s", result.failureReason);
+                Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, TAG,
+                        "ensureServerStarted failed for authority=" + SERVICE_CP_AUTH + ": " + result.failureReason,
+                        result.error);
+            }
         } catch (Throwable t) {
             VLog.w(TAG, "ensureServerStarted failed: %s", t.getMessage());
+            Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, TAG,
+                    "ensureServerStarted threw for authority=" + SERVICE_CP_AUTH, t);
         }
     }
 

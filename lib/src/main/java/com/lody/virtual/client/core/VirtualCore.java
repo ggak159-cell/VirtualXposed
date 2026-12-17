@@ -94,6 +94,7 @@ public final class VirtualCore {
     private ProcessType processType;
     private IPCSingleton<IAppManager> singleton = new IPCSingleton<>(IAppManager.class);
     private boolean isStartUp;
+    private volatile String startupFailureReason;
     private PackageInfo hostPkgInfo;
     private int systemPid;
     private ConditionVariable initLock = new ConditionVariable();
@@ -177,40 +178,63 @@ public final class VirtualCore {
     }
 
 
+    public String getStartupFailureReason() {
+        return startupFailureReason;
+    }
+
     public void startup(Context context) throws Throwable {
         if (!isStartUp) {
             if (Looper.myLooper() != Looper.getMainLooper()) {
                 throw new IllegalStateException("VirtualCore.startup() must called in main thread.");
             }
-            com.lody.virtual.helper.compat.HiddenApiCompat.exemptAll();
-            VASettings.STUB_CP_AUTHORITY = context.getPackageName() + "." + VASettings.STUB_DEF_AUTHORITY;
-            ServiceManagerNative.SERVICE_CP_AUTH = context.getPackageName() + "." + ServiceManagerNative.SERVICE_DEF_AUTH;
-            this.context = context;
-            if (ActivityThread.currentActivityThread != null) {
-                mainThread = ActivityThread.currentActivityThread.call();
-            }
-            unHookPackageManager = context.getPackageManager();
-            hostPkgInfo = unHookPackageManager.getPackageInfo(context.getPackageName(), PackageManager.GET_PROVIDERS);
-            IPCBus.initialize(new IServerCache() {
-                @Override
-                public void join(String serverName, IBinder binder) {
-                    ServiceCache.addService(serverName, binder);
+            startupFailureReason = null;
+            try {
+                com.lody.virtual.helper.compat.HiddenApiCompat.exemptAll();
+                VASettings.ensureAuthoritiesInitialized(context);
+                this.context = context;
+                if (ActivityThread.currentActivityThread != null) {
+                    mainThread = ActivityThread.currentActivityThread.call();
                 }
+                unHookPackageManager = context.getPackageManager();
+                if (unHookPackageManager != null) {
+                    hostPkgInfo = unHookPackageManager.getPackageInfo(context.getPackageName(), PackageManager.GET_PROVIDERS);
+                    VASettings.ProviderValidationResult providerCheck =
+                            VASettings.validateProviderDeclarations(context.getPackageName(), hostPkgInfo);
+                    if (providerCheck.manifestInspected && !providerCheck.valid) {
+                        String summary = providerCheck.formatSummary();
+                        Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, "VirtualCore",
+                                summary, (String) null);
+                        com.lody.virtual.helper.SubsystemState.markFailed(
+                                com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
+                                "VirtualCore", summary);
+                    }
+                }
+                IPCBus.initialize(new IServerCache() {
+                    @Override
+                    public void join(String serverName, IBinder binder) {
+                        ServiceCache.addService(serverName, binder);
+                    }
 
-                @Override
-                public IBinder query(String serverName) {
-                    return ServiceManagerNative.getService(serverName);
+                    @Override
+                    public IBinder query(String serverName) {
+                        return ServiceManagerNative.getService(serverName);
+                    }
+                });
+                detectProcessType();
+                InvocationStubManager invocationStubManager = InvocationStubManager.getInstance();
+                invocationStubManager.init();
+                invocationStubManager.injectAll();
+                ContextFixer.fixContext(context);
+                isStartUp = true;
+            } catch (Throwable t) {
+                startupFailureReason = t.getClass().getSimpleName()
+                        + (t.getMessage() != null ? ": " + t.getMessage() : "");
+                throw t;
+            } finally {
+                if (initLock != null) {
+                    initLock.open();
+                    initLock = null;
                 }
-            });
-            detectProcessType();
-            InvocationStubManager invocationStubManager = InvocationStubManager.getInstance();
-            invocationStubManager.init();
-            invocationStubManager.injectAll();
-            ContextFixer.fixContext(context);
-            isStartUp = true;
-            if (initLock != null) {
-                initLock.open();
-                initLock = null;
             }
         }
     }
@@ -689,11 +713,14 @@ public final class VirtualCore {
 
     public Resources getResources(String pkg) throws Resources.NotFoundException {
         InstalledAppInfo installedAppInfo = getInstalledAppInfo(pkg, 0);
-        if (installedAppInfo != null) {
+        if (installedAppInfo != null && context != null
+                && mirror.android.content.res.AssetManager.ctor != null) {
             AssetManager assets = mirror.android.content.res.AssetManager.ctor.newInstance();
-            mirror.android.content.res.AssetManager.addAssetPath.call(assets, installedAppInfo.apkPath);
-            Resources hostRes = context.getResources();
-            return new Resources(assets, hostRes.getDisplayMetrics(), hostRes.getConfiguration());
+            if (assets != null && mirror.android.content.res.AssetManager.addAssetPath != null) {
+                mirror.android.content.res.AssetManager.addAssetPath.call(assets, installedAppInfo.apkPath);
+                Resources hostRes = context.getResources();
+                return new Resources(assets, hostRes.getDisplayMetrics(), hostRes.getConfiguration());
+            }
         }
         throw new Resources.NotFoundException(pkg);
     }

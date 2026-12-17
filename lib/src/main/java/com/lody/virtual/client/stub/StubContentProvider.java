@@ -23,7 +23,13 @@ public class StubContentProvider extends ContentProvider {
 
 	@Override
 	public boolean onCreate() {
+		VASettings.ensureAuthoritiesInitialized(getContext());
 		return true;
+	}
+
+	@Override
+	public Bundle call(String authority, String method, String arg, Bundle extras) {
+		return call(method, arg, extras);
 	}
 
 	@Override
@@ -31,27 +37,68 @@ public class StubContentProvider extends ContentProvider {
 		if ("_VA_|_init_process_".equals(method)) {
 			return initProcess(extras);
 		}
-		return null;
+		Bundle err = new Bundle();
+		Diagnostics.writeErrorToBundle(err, Diagnostics.PROVIDER_INITIALIZATION_FAILED,
+				"StubContentProvider received unsupported method=" + method);
+		return err;
 	}
 
 	private Bundle initProcess(Bundle extras) {
+		VASettings.ensureAuthoritiesInitialized(getContext());
 		ConditionVariable lock = VirtualCore.get().getInitLock();
-		if (lock != null) {
+		if (lock != null && !VirtualCore.get().isStartup()) {
 			lock.block(5000L);
 		}
 		IBinder token = extras != null ? BundleCompat.getBinder(extras, "_VA_|_binder_") : null;
 		int vuid = extras != null ? extras.getInt("_VA_|_vuid_") : 0;
+		int userId = VUserHandle.getUserId(vuid);
 		String pkg = extras != null ? extras.getString("_VA_|_pkg_") : null;
 		String proc = extras != null ? extras.getString("_VA_|_process_") : null;
-		Diagnostics.recordLaunchStage(pkg, VUserHandle.getUserId(vuid),
+		if (!VirtualCore.get().isStartup()) {
+			String startupErr = VirtualCore.get().getStartupFailureReason();
+			String msg = "StubContentProvider invoked before VirtualCore startup completed"
+					+ (startupErr != null ? " (" + startupErr + ")" : "");
+			Diagnostics.recordForPackage(Diagnostics.PROVIDER_INITIALIZATION_FAILED,
+					"StubContentProvider", pkg, userId, msg, (String) null);
+			Bundle err = new Bundle();
+			Diagnostics.writeErrorToBundle(err, Diagnostics.PROVIDER_INITIALIZATION_FAILED, msg);
+			return err;
+		}
+		if (token == null) {
+			String msg = "Missing ProcessRecord binder token (_VA_|_binder_) in StubContentProvider.initProcess for pkg=" + pkg;
+			Diagnostics.recordForPackage(Diagnostics.PROVIDER_INITIALIZATION_FAILED,
+					"StubContentProvider", pkg, userId, msg, (String) null);
+			Bundle err = new Bundle();
+			Diagnostics.writeErrorToBundle(err, Diagnostics.PROVIDER_INITIALIZATION_FAILED, msg);
+			return err;
+		}
+		Diagnostics.recordLaunchStage(pkg, userId,
 				Diagnostics.LaunchStage.STUB_PROVIDER_INIT, "StubContentProvider",
 				"process=" + proc + " pid=" + Process.myPid());
-		VClientImpl client = VClientImpl.get();
-		client.initProcess(token, vuid);
-		Bundle res = new Bundle();
-		BundleCompat.putBinder(res, "_VA_|_client_", client.asBinder());
-		res.putInt("_VA_|_pid_", Process.myPid());
-		return res;
+		try {
+			VClientImpl client = VClientImpl.get();
+			client.initProcess(token, vuid);
+			IBinder clientBinder = client.asBinder();
+			if (clientBinder == null) {
+				String msg = "VClientImpl.asBinder() returned null in StubContentProvider for pkg=" + pkg;
+				Diagnostics.recordForPackage(Diagnostics.PROVIDER_INITIALIZATION_FAILED,
+						"StubContentProvider", pkg, userId, msg, (String) null);
+				Bundle err = new Bundle();
+				Diagnostics.writeErrorToBundle(err, Diagnostics.PROVIDER_INITIALIZATION_FAILED, msg);
+				return err;
+			}
+			Bundle res = new Bundle();
+			BundleCompat.putBinder(res, "_VA_|_client_", clientBinder);
+			res.putInt("_VA_|_pid_", Process.myPid());
+			return res;
+		} catch (Throwable t) {
+			Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+					Diagnostics.PROVIDER_INITIALIZATION_FAILED, "StubContentProvider", pkg, userId,
+					"StubContentProvider.initProcess threw for pkg=" + pkg + " process=" + proc, t);
+			Bundle err = new Bundle();
+			Diagnostics.writeErrorToBundle(err, Diagnostics.PROVIDER_INITIALIZATION_FAILED, rec.toString());
+			return err;
+		}
 	}
 
 	@Override

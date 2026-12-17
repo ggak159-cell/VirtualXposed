@@ -66,11 +66,13 @@ public final class BinderProvider extends ContentProvider {
     }
 
     private static InitState sInitState = InitState.NOT_INITIALIZED;
+    private static volatile String sInitFailureDetail = null;
 
     private synchronized void initServer(Context context) {
         if (context == null) {
             context = getContext();
         }
+        com.lody.virtual.client.stub.VASettings.ensureAuthoritiesInitialized(context);
         if (sInitState == InitState.INITIALIZED) {
             // Ensure late/recovered VAccountManagerService is still initialized and registered.
             try {
@@ -79,7 +81,7 @@ public final class BinderProvider extends ContentProvider {
                     IPCBus.register(IAccountManager.class, accountService);
                 }
             } catch (Throwable t) {
-                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, "BinderProvider",
                         "Failed ensuring VAccountManagerService on subsequent provider call.", t);
             }
             return;
@@ -88,12 +90,13 @@ public final class BinderProvider extends ContentProvider {
             return;
         }
         sInitState = InitState.INITIALIZING;
+        sInitFailureDetail = null;
 
         if (!VirtualCore.get().isStartup() && context != null) {
             try {
                 VirtualCore.get().startup(context);
             } catch (Throwable e) {
-                Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+                Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, "BinderProvider",
                         "VirtualCore.startup failed in BinderProvider.initServer.", e);
             }
         }
@@ -108,7 +111,8 @@ public final class BinderProvider extends ContentProvider {
             IPCBus.register(IPackageManager.class, pm);
         } catch (Throwable e) {
             sInitState = InitState.FAILED;
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+            sInitFailureDetail = "CRITICAL: VPackageManagerService initialization failed: " + e.getMessage();
+            Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, "BinderProvider",
                     "CRITICAL: VPackageManagerService initialization failed. Stopping server boot.", e);
             return;
         }
@@ -123,7 +127,8 @@ public final class BinderProvider extends ContentProvider {
             IPCBus.register(IActivityManager.class, am);
         } catch (Throwable e) {
             sInitState = InitState.FAILED;
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+            sInitFailureDetail = "CRITICAL: VActivityManagerService initialization failed: " + e.getMessage();
+            Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, "BinderProvider",
                     "CRITICAL: VActivityManagerService initialization failed. Stopping server boot.", e);
             return;
         }
@@ -141,7 +146,8 @@ public final class BinderProvider extends ContentProvider {
             IPCBus.register(IUserManager.class, um);
         } catch (Throwable e) {
             sInitState = InitState.FAILED;
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+            sInitFailureDetail = "CRITICAL: VUserManagerService initialization failed: " + e.getMessage();
+            Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, "BinderProvider",
                     "CRITICAL: VUserManagerService initialization failed. Stopping server boot.", e);
             return;
         }
@@ -156,7 +162,8 @@ public final class BinderProvider extends ContentProvider {
             IPCBus.register(IAppManager.class, appMgr);
         } catch (Throwable e) {
             sInitState = InitState.FAILED;
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+            sInitFailureDetail = "CRITICAL: VAppManagerService initialization failed: " + e.getMessage();
+            Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, "BinderProvider",
                     "CRITICAL: VAppManagerService initialization failed. Stopping server boot.", e);
             return;
         }
@@ -165,7 +172,7 @@ public final class BinderProvider extends ContentProvider {
         try {
             BroadcastSystem.attach(VActivityManagerService.get(), VAppManagerService.get());
         } catch (Throwable e) {
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+            Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, "BinderProvider",
                     "BroadcastSystem.attach failed.", e);
         }
         try {
@@ -173,21 +180,21 @@ public final class BinderProvider extends ContentProvider {
                 IPCBus.register(IJobService.class, VJobSchedulerService.get());
             }
         } catch (Throwable e) {
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+            Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, "BinderProvider",
                     "VJobSchedulerService registration failed.", e);
         }
         try {
             VNotificationManagerService.systemReady(context);
             IPCBus.register(INotificationManager.class, VNotificationManagerService.get());
         } catch (Throwable e) {
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+            Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, "BinderProvider",
                     "VNotificationManagerService.systemReady failed.", e);
         }
         try {
             VAccountManagerService.systemReady();
             IPCBus.register(IAccountManager.class, VAccountManagerService.get());
         } catch (Throwable e) {
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+            Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, "BinderProvider",
                     "VAccountManagerService.systemReady failed in BinderProvider.", e);
         }
         try {
@@ -202,19 +209,19 @@ public final class BinderProvider extends ContentProvider {
         try {
             IPCBus.register(IVirtualStorageService.class, VirtualStorageService.get());
         } catch (Throwable e) {
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+            Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, "BinderProvider",
                     "VirtualStorageService registration failed.", e);
         }
         try {
             IPCBus.register(IDeviceInfoManager.class, VDeviceManagerService.get());
         } catch (Throwable e) {
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+            Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, "BinderProvider",
                     "VDeviceManagerService registration failed.", e);
         }
         try {
             IPCBus.register(IVirtualLocationManager.class, VirtualLocationService.get());
         } catch (Throwable e) {
-            Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, "BinderProvider",
+            Diagnostics.record(Diagnostics.PROVIDER_INITIALIZATION_FAILED, "BinderProvider",
                     "VirtualLocationService registration failed.", e);
         }
         sInitState = InitState.INITIALIZED;
@@ -226,10 +233,20 @@ public final class BinderProvider extends ContentProvider {
         if ("@".equals(method) || "ensure_created".equals(method)) {
             initServer(getContext());
             Bundle bundle = new Bundle();
+            if (sInitState != InitState.INITIALIZED) {
+                String msg = sInitFailureDetail != null
+                        ? sInitFailureDetail
+                        : "BinderProvider initialization did not complete (state=" + sInitState + ")";
+                Diagnostics.writeErrorToBundle(bundle, Diagnostics.PROVIDER_INITIALIZATION_FAILED, msg);
+                return bundle;
+            }
             BundleCompat.putBinder(bundle, "_VA_|_binder_", mServiceFetcher);
             return bundle;
         }
-        return null;
+        Bundle err = new Bundle();
+        Diagnostics.writeErrorToBundle(err, Diagnostics.PROVIDER_INITIALIZATION_FAILED,
+                "Unsupported BinderProvider method=" + method);
+        return err;
     }
 
     @Override

@@ -436,10 +436,11 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
             Intent newTaskStub = prepareNewTaskStubIntentLocked(userId, intent, info);
             if (newTaskStub == null) {
                 Diagnostics.DiagnosticRecord rec = Diagnostics.getLastErrorForPackage(info.packageName);
+                String code = (rec != null && rec.code != null) ? rec.code : Diagnostics.VIRTUAL_PROCESS_START_FAILED;
                 String msg = rec != null ? rec.toString() : ("Failed to initialize virtual process for " + info.packageName);
                 SubsystemState.markFailed(Subsystem.ACTIVITY_LAUNCH, "ActivityStack", msg);
-                Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
-                mService.reportLaunchDiagnostic(info.packageName, userId, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
+                Diagnostics.writeErrorToBundle(resultBundle, code, msg);
+                mService.reportLaunchDiagnostic(info.packageName, userId, code, msg);
                 resultBundle.putInt("result", ActivityManagerCompat.START_ABORTED);
                 return resultBundle;
             }
@@ -510,10 +511,11 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
             destIntent = startActivityProcess(userId, sourceRecord, intent, info);
             if (destIntent == null) {
                 Diagnostics.DiagnosticRecord rec = Diagnostics.getLastErrorForPackage(info.packageName);
+                String code = (rec != null && rec.code != null) ? rec.code : Diagnostics.VIRTUAL_PROCESS_START_FAILED;
                 String msg = rec != null ? rec.toString() : ("Failed to initialize virtual process for " + info.packageName);
                 SubsystemState.markFailed(Subsystem.ACTIVITY_LAUNCH, "ActivityStack", msg);
-                Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
-                mService.reportLaunchDiagnostic(info.packageName, userId, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
+                Diagnostics.writeErrorToBundle(resultBundle, code, msg);
+                mService.reportLaunchDiagnostic(info.packageName, userId, code, msg);
                 resultBundle.putInt("result", ActivityManagerCompat.START_ABORTED);
                 return resultBundle;
             }
@@ -522,10 +524,11 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
                 Intent fallbackStub = prepareNewTaskStubIntentLocked(userId, intent, info);
                 if (fallbackStub == null) {
                     Diagnostics.DiagnosticRecord rec = Diagnostics.getLastErrorForPackage(info.packageName);
+                    String code = (rec != null && rec.code != null) ? rec.code : Diagnostics.VIRTUAL_PROCESS_START_FAILED;
                     String msg = rec != null ? rec.toString() : ("Failed to start fallback stub for " + info.packageName);
                     SubsystemState.markFailed(Subsystem.ACTIVITY_LAUNCH, "ActivityStack", msg);
-                    Diagnostics.writeErrorToBundle(resultBundle, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
-                    mService.reportLaunchDiagnostic(info.packageName, userId, Diagnostics.VIRTUAL_PROCESS_START_FAILED, msg);
+                    Diagnostics.writeErrorToBundle(resultBundle, code, msg);
+                    mService.reportLaunchDiagnostic(info.packageName, userId, code, msg);
                     resultBundle.putInt("result", ActivityManagerCompat.START_ABORTED);
                     return resultBundle;
                 }
@@ -702,8 +705,11 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
         }
         Class<?>[] types = method.paramList();
         Object[] args = new Object[types.length];
-        if (types.length > 0 && types[0] == IApplicationThread.TYPE) {
-            args[0] = ActivityThread.getApplicationThread.call(VirtualCore.mainThread());
+        if (types.length > 0 && types[0] == IApplicationThread.TYPE && ActivityThread.getApplicationThread != null) {
+            Object mainThread = VirtualCore.mainThread();
+            if (mainThread != null) {
+                args[0] = ActivityThread.getApplicationThread.call(mainThread);
+            }
         }
         int intentsIndex = ArrayUtils.protoIndexOf(types, Intent[].class);
         if (intentsIndex == -1) {
@@ -751,8 +757,11 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
         }
         Class<?>[] types = method.paramList();
         Object[] args = new Object[types.length];
-        if (types.length > 0 && types[0] == IApplicationThread.TYPE) {
-            args[0] = ActivityThread.getApplicationThread.call(VirtualCore.mainThread());
+        if (types.length > 0 && types[0] == IApplicationThread.TYPE && ActivityThread.getApplicationThread != null) {
+            Object mainThread = VirtualCore.mainThread();
+            if (mainThread != null) {
+                args[0] = ActivityThread.getApplicationThread.call(mainThread);
+            }
         }
         int intentIndex = ArrayUtils.protoIndexOf(types, Intent.class);
         if (intentIndex == -1) {

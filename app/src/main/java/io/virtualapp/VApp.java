@@ -70,6 +70,10 @@ public class VApp extends MultiDexApplication {
             VirtualCore.get().startup(base);
         } catch (Throwable e) {
             e.printStackTrace();
+            com.lody.virtual.helper.SubsystemState.markFailed(
+                    com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
+                    "VApp",
+                    "VirtualCore.startup failed: " + e.getMessage());
             com.lody.virtual.helper.Diagnostics.record(
                     com.lody.virtual.helper.Diagnostics.VIRTUAL_PROCESS_START_FAILED,
                     "VirtualCore.startup failed in attachBaseContext", e);
@@ -104,7 +108,7 @@ public class VApp extends MultiDexApplication {
                 });
                 try {
                     new FlurryAgent.Builder()
-                            .withLogEnabled(true)
+                            .withLogEnabled(false)
                             .withListener(() -> {
                                 // nothing
                             })

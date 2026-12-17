@@ -19,8 +19,12 @@ import mirror.android.widget.Toast;
 @Inject(MethodProxies.class)
 public class NotificationManagerStub extends MethodInvocationProxy<MethodInvocationStub<IInterface>> {
 
+    private static IInterface resolveNotificationService() {
+        return NotificationManager.getService != null ? NotificationManager.getService.call() : null;
+    }
+
     public NotificationManagerStub() {
-        super(new MethodInvocationStub<IInterface>(NotificationManager.getService.call()));
+        super(new MethodInvocationStub<IInterface>(resolveNotificationService()));
     }
 
     @Override
@@ -43,12 +47,22 @@ public class NotificationManagerStub extends MethodInvocationProxy<MethodInvocat
 
     @Override
     public void inject() throws Throwable {
-        NotificationManager.sService.set(getInvocationStub().getProxyInterface());
-        Toast.sService.set(getInvocationStub().getProxyInterface());
+        IInterface proxy = getInvocationStub().getProxyInterface();
+        if (proxy == null) {
+            return;
+        }
+        if (NotificationManager.sService != null) {
+            NotificationManager.sService.set(proxy);
+        }
+        if (Toast.sService != null) {
+            Toast.sService.set(proxy);
+        }
     }
 
     @Override
     public boolean isEnvBad() {
-        return NotificationManager.getService.call() != getInvocationStub().getProxyInterface();
+        IInterface proxy = getInvocationStub().getProxyInterface();
+        IInterface current = resolveNotificationService();
+        return proxy != null && current != null && current != proxy;
     }
 }

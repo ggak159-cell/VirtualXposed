@@ -42,13 +42,30 @@ public class VirtualRuntime {
         if (sProcessName != null) {
             return;
         }
-        sInitialPackageName = appInfo.packageName;
+        sInitialPackageName = appInfo != null ? appInfo.packageName : null;
         sProcessName = processName;
-        mirror.android.os.Process.setArgV0.call(processName);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
-            DdmHandleAppNameJBMR1.setAppName.call(processName, 0);
-        } else {
-            DdmHandleAppName.setAppName.call(processName);
+        if (processName == null) {
+            return;
+        }
+        try {
+            if (mirror.android.os.Process.setArgV0 != null) {
+                mirror.android.os.Process.setArgV0.call(processName);
+            }
+        } catch (Throwable t) {
+            VLog.w("VirtualRuntime", "setArgV0 failed: %s", t.getMessage());
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
+                if (DdmHandleAppNameJBMR1.setAppName != null) {
+                    DdmHandleAppNameJBMR1.setAppName.call(processName, 0);
+                }
+            } else {
+                if (DdmHandleAppName.setAppName != null) {
+                    DdmHandleAppName.setAppName.call(processName);
+                }
+            }
+        } catch (Throwable t) {
+            VLog.w("VirtualRuntime", "DdmHandleAppName.setAppName failed: %s", t.getMessage());
         }
     }
 

@@ -410,7 +410,9 @@ public class PackageParserEx {
                             if (comp.intents == null) {
                                 comp.intents = new ArrayList<>();
                             }
-                            comp.intents.add(new VPackage.ActivityIntentInfo(currentFilter, currentHasDefault));
+                            VPackage.ActivityIntentInfo ii = new VPackage.ActivityIntentInfo(currentFilter, currentHasDefault);
+                            ii.activity = comp;
+                            comp.intents.add(ii);
                         }
                     } else if ("receiver".equals(currentCompTag)) {
                         VPackage.ActivityComponent comp = currentCompName != null ? receiverMap.get(currentCompName) : null;
@@ -418,7 +420,9 @@ public class PackageParserEx {
                             if (comp.intents == null) {
                                 comp.intents = new ArrayList<>();
                             }
-                            comp.intents.add(new VPackage.ActivityIntentInfo(currentFilter, currentHasDefault));
+                            VPackage.ActivityIntentInfo ii = new VPackage.ActivityIntentInfo(currentFilter, currentHasDefault);
+                            ii.activity = comp;
+                            comp.intents.add(ii);
                         }
                     } else if ("service".equals(currentCompTag)) {
                         VPackage.ServiceComponent comp = currentCompName != null ? serviceMap.get(currentCompName) : null;
@@ -426,7 +430,9 @@ public class PackageParserEx {
                             if (comp.intents == null) {
                                 comp.intents = new ArrayList<>();
                             }
-                            comp.intents.add(new VPackage.ServiceIntentInfo(currentFilter, currentHasDefault));
+                            VPackage.ServiceIntentInfo ii = new VPackage.ServiceIntentInfo(currentFilter, currentHasDefault);
+                            ii.service = comp;
+                            comp.intents.add(ii);
                         }
                     } else if ("provider".equals(currentCompTag)) {
                         VPackage.ProviderComponent comp = currentCompName != null ? providerMap.get(currentCompName) : null;
@@ -434,7 +440,9 @@ public class PackageParserEx {
                             if (comp.intents == null) {
                                 comp.intents = new ArrayList<>();
                             }
-                            comp.intents.add(new VPackage.ProviderIntentInfo(currentFilter, currentHasDefault));
+                            VPackage.ProviderIntentInfo ii = new VPackage.ProviderIntentInfo(currentFilter, currentHasDefault);
+                            ii.provider = comp;
+                            comp.intents.add(ii);
                         }
                     }
                     currentFilter = null;
@@ -538,21 +546,33 @@ public class PackageParserEx {
 
         if (p.activities != null) {
             for (PackageParser.Activity activity : p.activities) {
+                if (activity.info == null) {
+                    activity.info = PackageParserCompat.generateActivityInfo(activity, 0);
+                }
                 cache.activities.add(new VPackage.ActivityComponent(activity));
             }
         }
         if (p.services != null) {
             for (PackageParser.Service service : p.services) {
+                if (service.info == null) {
+                    service.info = PackageParserCompat.generateServiceInfo(service, 0);
+                }
                 cache.services.add(new VPackage.ServiceComponent(service));
             }
         }
         if (p.receivers != null) {
             for (PackageParser.Activity receiver : p.receivers) {
+                if (receiver.info == null) {
+                    receiver.info = PackageParserCompat.generateActivityInfo(receiver, 0);
+                }
                 cache.receivers.add(new VPackage.ActivityComponent(receiver));
             }
         }
         if (p.providers != null) {
             for (PackageParser.Provider provider : p.providers) {
+                if (provider.info == null) {
+                    provider.info = PackageParserCompat.generateProviderInfo(provider, 0);
+                }
                 cache.providers.add(new VPackage.ProviderComponent(provider));
             }
         }
@@ -912,7 +932,10 @@ public class PackageParserEx {
         }
 
         // Make shallow copy so we can store the metadata/libraries safely
-        ApplicationInfo ai = new ApplicationInfo(p.applicationInfo);
+        ApplicationInfo ai = p.applicationInfo != null ? new ApplicationInfo(p.applicationInfo) : new ApplicationInfo();
+        if (ai.packageName == null) {
+            ai.packageName = p.packageName;
+        }
         if ((flags & PackageManager.GET_META_DATA) != 0) {
             ai.metaData = p.mAppMetaData;
         }
@@ -928,7 +951,13 @@ public class PackageParserEx {
             return null;
         }
         // Make shallow copies so we can store the metadata safely
-        ActivityInfo ai = new ActivityInfo(a.info);
+        ActivityInfo ai = a.info != null ? new ActivityInfo(a.info) : new ActivityInfo();
+        if (ai.name == null) {
+            ai.name = a.className;
+        }
+        if (a.owner != null && ai.packageName == null) {
+            ai.packageName = a.owner.packageName;
+        }
         if ((flags & PackageManager.GET_META_DATA) != 0
                 && (a.metaData != null)) {
             ai.metaData = a.metaData;
@@ -943,7 +972,13 @@ public class PackageParserEx {
         if (!checkUseInstalledOrHidden(state, flags)) {
             return null;
         }
-        ServiceInfo si = new ServiceInfo(s.info);
+        ServiceInfo si = s.info != null ? new ServiceInfo(s.info) : new ServiceInfo();
+        if (si.name == null) {
+            si.name = s.className;
+        }
+        if (s.owner != null && si.packageName == null) {
+            si.packageName = s.owner.packageName;
+        }
         // Make shallow copies so we can store the metadata safely
         if ((flags & PackageManager.GET_META_DATA) != 0 && s.metaData != null) {
             si.metaData = s.metaData;
@@ -959,7 +994,13 @@ public class PackageParserEx {
             return null;
         }
         // Make shallow copies so we can store the metadata safely
-        ProviderInfo pi = new ProviderInfo(p.info);
+        ProviderInfo pi = p.info != null ? new ProviderInfo(p.info) : new ProviderInfo();
+        if (pi.name == null) {
+            pi.name = p.className;
+        }
+        if (p.owner != null && pi.packageName == null) {
+            pi.packageName = p.owner.packageName;
+        }
         if ((flags & PackageManager.GET_META_DATA) != 0
                 && (p.metaData != null)) {
             pi.metaData = p.metaData;

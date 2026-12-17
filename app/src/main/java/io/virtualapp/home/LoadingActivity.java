@@ -403,8 +403,10 @@ public class LoadingActivity extends VActivity {
         }
         Diagnostics.DiagnosticRecord local = Diagnostics.getLastErrorForPackage(pkg);
         if (err != null) {
+            String code = (local != null && local.code != null && !Diagnostics.STUB_ACTIVITY_FAILED.equals(local.code))
+                    ? local.code : Diagnostics.STUB_ACTIVITY_FAILED;
             Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
-                    Diagnostics.STUB_ACTIVITY_FAILED, "LoadingActivity",
+                    code, "LoadingActivity",
                     pkg, userId,
                     "Async launch preparation failed for " + pkg, err);
             return new LaunchFailureInfo(

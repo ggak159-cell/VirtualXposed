@@ -62,8 +62,11 @@ public class BinderInvocationStub extends MethodInvocationStub<IInterface> imple
     }
 
     public void replaceService(String name) {
-        if (mBaseBinder != null) {
-            ServiceManager.sCache.get().put(name, this);
+        if (mBaseBinder != null && name != null && ServiceManager.sCache != null) {
+            java.util.Map<String, IBinder> cache = ServiceManager.sCache.get();
+            if (cache != null) {
+                cache.put(name, this);
+            }
         }
     }
 
@@ -83,7 +86,7 @@ public class BinderInvocationStub extends MethodInvocationStub<IInterface> imple
 
     @Override
     public String getInterfaceDescriptor() throws RemoteException {
-        return mBaseBinder.getInterfaceDescriptor();
+        return mBaseBinder != null ? mBaseBinder.getInterfaceDescriptor() : null;
     }
 
     public Context getContext() {
@@ -92,12 +95,12 @@ public class BinderInvocationStub extends MethodInvocationStub<IInterface> imple
 
     @Override
     public boolean pingBinder() {
-        return mBaseBinder.pingBinder();
+        return mBaseBinder != null && mBaseBinder.pingBinder();
     }
 
     @Override
     public boolean isBinderAlive() {
-        return mBaseBinder.isBinderAlive();
+        return mBaseBinder != null && mBaseBinder.isBinderAlive();
     }
 
     @Override
@@ -107,28 +110,37 @@ public class BinderInvocationStub extends MethodInvocationStub<IInterface> imple
 
     @Override
     public void dump(FileDescriptor fd, String[] args) throws RemoteException {
-        mBaseBinder.dump(fd, args);
+        if (mBaseBinder != null) {
+            mBaseBinder.dump(fd, args);
+        }
     }
 
     @TargetApi(Build.VERSION_CODES.HONEYCOMB_MR2)
     @Override
     public void dumpAsync(FileDescriptor fd, String[] args) throws RemoteException {
-        mBaseBinder.dumpAsync(fd, args);
+        if (mBaseBinder != null) {
+            mBaseBinder.dumpAsync(fd, args);
+        }
     }
 
     @Override
     public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (mBaseBinder == null) {
+            throw new android.os.DeadObjectException("Base binder is null in BinderInvocationStub");
+        }
         return mBaseBinder.transact(code, data, reply, flags);
     }
 
     @Override
     public void linkToDeath(DeathRecipient recipient, int flags) throws RemoteException {
-        mBaseBinder.linkToDeath(recipient, flags);
+        if (mBaseBinder != null) {
+            mBaseBinder.linkToDeath(recipient, flags);
+        }
     }
 
     @Override
     public boolean unlinkToDeath(DeathRecipient recipient, int flags) {
-        return mBaseBinder.unlinkToDeath(recipient, flags);
+        return mBaseBinder != null && mBaseBinder.unlinkToDeath(recipient, flags);
     }
 
     public IBinder getBaseBinder() {

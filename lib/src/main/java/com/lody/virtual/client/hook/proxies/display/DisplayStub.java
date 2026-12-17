@@ -15,9 +15,16 @@ import mirror.android.hardware.display.DisplayManagerGlobal;
  */
 @TargetApi(Build.VERSION_CODES.JELLY_BEAN_MR1)
 public class DisplayStub extends MethodInvocationProxy<MethodInvocationStub<IInterface>> {
+	private static IInterface resolveDisplayManager() {
+		if (DisplayManagerGlobal.getInstance == null || DisplayManagerGlobal.mDm == null) {
+			return null;
+		}
+		Object dmg = DisplayManagerGlobal.getInstance.call();
+		return dmg != null ? DisplayManagerGlobal.mDm.get(dmg) : null;
+	}
+
 	public DisplayStub() {
-		super(new MethodInvocationStub<IInterface>(
-				DisplayManagerGlobal.mDm.get(DisplayManagerGlobal.getInstance.call())));
+		super(new MethodInvocationStub<IInterface>(resolveDisplayManager()));
 	}
 
 	@Override
@@ -28,14 +35,20 @@ public class DisplayStub extends MethodInvocationProxy<MethodInvocationStub<IInt
 
 	@Override
 	public void inject() throws Throwable {
+		IInterface proxy = getInvocationStub().getProxyInterface();
+		if (proxy == null || DisplayManagerGlobal.getInstance == null || DisplayManagerGlobal.mDm == null) {
+			return;
+		}
 		Object dmg = DisplayManagerGlobal.getInstance.call();
-		DisplayManagerGlobal.mDm.set(dmg, getInvocationStub().getProxyInterface());
+		if (dmg != null) {
+			DisplayManagerGlobal.mDm.set(dmg, proxy);
+		}
 	}
 
 	@Override
 	public boolean isEnvBad() {
-		Object dmg = DisplayManagerGlobal.getInstance.call();
-		IInterface mDm = DisplayManagerGlobal.mDm.get(dmg);
-		return mDm != getInvocationStub().getProxyInterface();
+		IInterface mDm = resolveDisplayManager();
+		IInterface proxy = getInvocationStub().getProxyInterface();
+		return proxy != null && mDm != null && mDm != proxy;
 	}
 }

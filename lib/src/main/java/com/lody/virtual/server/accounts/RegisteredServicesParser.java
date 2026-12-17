@@ -37,13 +37,17 @@ public class RegisteredServicesParser {
             return null;
         }
         PackageSetting ps = PackageCacheManager.getSetting(appInfo.packageName);
-        if (ps != null && ps.apkPath != null) {
+        if (ps != null && ps.apkPath != null
+                && mirror.android.content.res.AssetManager.ctor != null
+                && mirror.android.content.res.AssetManager.addAssetPath != null) {
             try {
                 AssetManager assets = mirror.android.content.res.AssetManager.ctor.newInstance();
-                mirror.android.content.res.AssetManager.addAssetPath.call(assets, ps.apkPath);
-                Resources hostRes = context.getResources();
-                if (hostRes != null) {
-                    return new Resources(assets, hostRes.getDisplayMetrics(), hostRes.getConfiguration());
+                if (assets != null) {
+                    mirror.android.content.res.AssetManager.addAssetPath.call(assets, ps.apkPath);
+                    Resources hostRes = context.getResources();
+                    if (hostRes != null) {
+                        return new Resources(assets, hostRes.getDisplayMetrics(), hostRes.getConfiguration());
+                    }
                 }
             } catch (Throwable ignored) {
             }

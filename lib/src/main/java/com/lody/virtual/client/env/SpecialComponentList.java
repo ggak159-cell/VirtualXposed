@@ -75,10 +75,14 @@ public final class SpecialComponentList {
         SPEC_SYSTEM_APP_LIST.add("com.google.android.webview");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
-                if(WebViewFactory.getUpdateService.call() != null){
-                    String webViewPkgN = IWebViewUpdateService.getCurrentWebViewPackageName.call(WebViewFactory.getUpdateService.call());
-                    if (webViewPkgN != null) {
-                        SPEC_SYSTEM_APP_LIST.add(webViewPkgN);
+                if (WebViewFactory.getUpdateService != null
+                        && IWebViewUpdateService.getCurrentWebViewPackageName != null) {
+                    Object updateService = WebViewFactory.getUpdateService.call();
+                    if (updateService != null) {
+                        String webViewPkgN = IWebViewUpdateService.getCurrentWebViewPackageName.call(updateService);
+                        if (webViewPkgN != null) {
+                            SPEC_SYSTEM_APP_LIST.add(webViewPkgN);
+                        }
                     }
                 }
             } catch (Throwable e) {

@@ -74,28 +74,51 @@ inline auto IsJavaDebuggable(JNIEnv *env) {
         if (sdk_int < kSdkPie) {
             return false;
         }
-        auto runtime_class = JNI_FindClass(env, "dalvik/system/VMRuntime");
+        jclass runtime_class = env->FindClass("dalvik/system/VMRuntime");
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            runtime_class = nullptr;
+        }
         if (!runtime_class) {
-            LOGE("Failed to find VMRuntime");
+            LOGD("Failed to find VMRuntime");
             return false;
         }
-        auto get_runtime_method =
-            JNI_GetStaticMethodID(env, runtime_class, "getRuntime", "()Ldalvik/system/VMRuntime;");
+        ScopedLocalRef<jclass> runtime_class_ref(env, runtime_class);
+        jmethodID get_runtime_method =
+            env->GetStaticMethodID(runtime_class_ref.get(), "getRuntime", "()Ldalvik/system/VMRuntime;");
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            get_runtime_method = nullptr;
+        }
         if (!get_runtime_method) {
-            LOGE("Failed to find VMRuntime.getRuntime()");
+            LOGD("Failed to find VMRuntime.getRuntime()");
             return false;
         }
-        auto is_debuggable_method = JNI_GetMethodID(env, runtime_class, "isJavaDebuggable", "()Z");
+        jmethodID is_debuggable_method =
+            env->GetMethodID(runtime_class_ref.get(), "isJavaDebuggable", "()Z");
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            is_debuggable_method = nullptr;
+        }
         if (!is_debuggable_method) {
-            LOGE("Failed to find VMRuntime.isJavaDebuggable()");
+            LOGD("VMRuntime.isJavaDebuggable() not available; assuming non-debuggable");
             return false;
         }
-        auto runtime = JNI_CallStaticObjectMethod(env, runtime_class, get_runtime_method);
+        jobject runtime = env->CallStaticObjectMethod(runtime_class_ref.get(), get_runtime_method);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            runtime = nullptr;
+        }
         if (!runtime) {
-            LOGE("Failed to get VMRuntime");
+            LOGD("Failed to get VMRuntime instance");
             return false;
         }
-        bool is_debuggable = JNI_CallBooleanMethod(env, runtime, is_debuggable_method);
+        ScopedLocalRef<jobject> runtime_ref(env, runtime);
+        bool is_debuggable = env->CallBooleanMethod(runtime_ref.get(), is_debuggable_method);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            is_debuggable = false;
+        }
         LOGD("java runtime debuggable %s", is_debuggable ? "true" : "false");
         return is_debuggable;
     }();

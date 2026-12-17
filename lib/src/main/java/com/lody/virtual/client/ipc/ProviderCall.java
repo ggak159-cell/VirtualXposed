@@ -12,7 +12,6 @@ import java.io.Serializable;
 
 /**
  * @author Lody
- *
  */
 public class ProviderCall {
 
@@ -21,8 +20,25 @@ public class ProviderCall {
 	}
 
 	public static Bundle call(String authority, Context context, String method, String arg, Bundle bundle) {
+		ContentProviderCompat.CallResult result = callWithResult(authority, context, method, arg, bundle);
+		return result.bundle;
+	}
+
+	public static ContentProviderCompat.CallResult callWithResult(String authority, String methodName, String arg, Bundle bundle) {
+		return callWithResult(authority, VirtualCore.get().getContext(), methodName, arg, bundle);
+	}
+
+	public static ContentProviderCompat.CallResult callWithResult(String authority, Context context, String method, String arg, Bundle bundle) {
+		if (authority == null || authority.isEmpty()) {
+			return new ContentProviderCompat.CallResult(null, null,
+					"ProviderCall authority is null/empty for method=" + method, false);
+		}
+		if (context == null) {
+			return new ContentProviderCompat.CallResult(null, null,
+					"ProviderCall Context is null for authority=" + authority + " method=" + method, false);
+		}
 		Uri uri = Uri.parse("content://" + authority);
-		return ContentProviderCompat.call(context, uri, method, arg, bundle);
+		return ContentProviderCompat.callWithResult(context, uri, method, arg, bundle);
 	}
 
 	public static final class Builder {
@@ -52,7 +68,7 @@ public class ProviderCall {
 
 		public Builder addArg(String key, Object value) {
 			if (value != null) {
-				 if (value instanceof Boolean) {
+				if (value instanceof Boolean) {
 					bundle.putBoolean(key, (Boolean) value);
 				} else if (value instanceof Integer) {
 					bundle.putInt(key, (Integer) value);
@@ -73,6 +89,10 @@ public class ProviderCall {
 
 		public Bundle call() {
 			return ProviderCall.call(auth, context, method, arg, bundle);
+		}
+
+		public ContentProviderCompat.CallResult callWithResult() {
+			return ProviderCall.callWithResult(auth, context, method, arg, bundle);
 		}
 
 	}

@@ -27,6 +27,7 @@ public final class Diagnostics {
     public static final String PACKAGE_PARSE_FAILED = "PACKAGE_PARSE_FAILED";
     public static final String LAUNCH_ACTIVITY_NOT_FOUND = "LAUNCH_ACTIVITY_NOT_FOUND";
     public static final String STUB_ACTIVITY_FAILED = "STUB_ACTIVITY_FAILED";
+    public static final String PROVIDER_INITIALIZATION_FAILED = "PROVIDER_INITIALIZATION_FAILED";
     public static final String VIRTUAL_PROCESS_START_FAILED = "VIRTUAL_PROCESS_START_FAILED";
     public static final String APPLICATION_BIND_FAILED = "APPLICATION_BIND_FAILED";
     public static final String CLASSLOADER_INITIALIZATION_FAILED = "CLASSLOADER_INITIALIZATION_FAILED";
@@ -244,6 +245,51 @@ public final class Diagnostics {
     public static String formatLaunchTimelineSummary(String packageName, int userId) {
         LaunchTimeline timeline = getLaunchTimeline(packageName, userId);
         return timeline != null ? timeline.formatSummary() : null;
+    }
+
+    public static String mergeTimelineSummaries(String primarySummary, String secondarySummary) {
+        if (primarySummary == null || primarySummary.isEmpty()) {
+            return secondarySummary;
+        }
+        if (secondarySummary == null || secondarySummary.isEmpty() || primarySummary.equals(secondarySummary)) {
+            return primarySummary;
+        }
+        String[] partsA = primarySummary.split(" -> ");
+        String[] partsB = secondarySummary.split(" -> ");
+        java.util.LinkedHashMap<String, String> merged = new java.util.LinkedHashMap<>();
+        for (String part : partsA) {
+            String trimmed = part != null ? part.trim() : "";
+            if (!trimmed.isEmpty()) {
+                String key = stageTokenKey(trimmed);
+                merged.put(key, trimmed);
+            }
+        }
+        for (String part : partsB) {
+            String trimmed = part != null ? part.trim() : "";
+            if (!trimmed.isEmpty()) {
+                String key = stageTokenKey(trimmed);
+                String existing = merged.get(key);
+                if (existing == null || trimmed.length() > existing.length()) {
+                    merged.put(key, trimmed);
+                }
+            }
+        }
+        if (merged.isEmpty()) {
+            return primarySummary;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String entry : merged.values()) {
+            if (sb.length() > 0) {
+                sb.append(" -> ");
+            }
+            sb.append(entry);
+        }
+        return sb.toString();
+    }
+
+    private static String stageTokenKey(String stageSegment) {
+        int spaceIdx = stageSegment.indexOf(' ');
+        return spaceIdx > 0 ? stageSegment.substring(0, spaceIdx) : stageSegment;
     }
 
     public static void clearLaunchTimeline(String packageName, int userId) {

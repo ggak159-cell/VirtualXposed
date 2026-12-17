@@ -35,6 +35,7 @@ public class ActivityThread {
     public static RefMethod<String> getProcessName;
     public static RefMethod<Handler> getHandler;
     public static RefMethod<Object> installProvider;
+    public static RefObject<Map<IBinder, ?>> mActivities;
     public static RefObject<Object> mBoundApplication;
     public static RefObject<Handler> mH;
     public static RefObject<Application> mInitialApplication;
@@ -49,6 +50,9 @@ public class ActivityThread {
     public static RefMethod<Binder> getApplicationThread;
 
     public static Object installProvider(Object mainThread, Context context, ProviderInfo providerInfo, Object holder) {
+        if (installProvider == null || mainThread == null) {
+            return null;
+        }
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1) {
             return installProvider.call(mainThread, context, holder, providerInfo, false, true);
         }

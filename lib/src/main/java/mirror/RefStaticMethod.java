@@ -13,7 +13,8 @@ public class RefStaticMethod<T> {
             Class<?>[] types = field.getAnnotation(MethodParams.class).value();
             for (int i = 0; i < types.length; i++) {
                 Class<?> clazz = types[i];
-                if (clazz.getClassLoader() == getClass().getClassLoader()) {
+                if (clazz.getClassLoader() == getClass().getClassLoader()
+                        && clazz.getName().startsWith("mirror.")) {
                     try {
                         Class.forName(clazz.getName());
                         Class<?> realClass = (Class<?>) clazz.getField("TYPE").get(null);
@@ -24,7 +25,9 @@ public class RefStaticMethod<T> {
                 }
             }
             this.method = cls.getDeclaredMethod(field.getName(), types);
-            this.method.setAccessible(true);
+            if (this.method != null) {
+                this.method.setAccessible(true);
+            }
         } else if (field.isAnnotationPresent(MethodReflectParams.class)) {
             boolean arrayset=false;
             String[] typeNames = field.getAnnotation(MethodReflectParams.class).value();
@@ -36,36 +39,72 @@ public class RefStaticMethod<T> {
                     try {
                         type = Class.forName(typeNames[i]);
                     } catch (ClassNotFoundException e) {
-                        e.printStackTrace();
+                        if ("android.content.pm.PackageUserState".equals(typeNames[i])) {
+                            try {
+                                type = Class.forName("android.content.pm.pkg.FrameworkPackageUserState");
+                            } catch (ClassNotFoundException ignored) {
+                            }
+                        }
                     }
                 }
                 types[i] = type;
-                if("java.util.HashSet".equals(typeNames[i])){
-                    arrayset=true;
-                    Class<?> type2 =type;
+                if ("java.util.HashSet".equals(typeNames[i])) {
+                    arrayset = true;
+                    Class<?> type2 = type;
                     try {
                         type2 = Class.forName("android.util.ArraySet");
-                    } catch (ClassNotFoundException e) {
-                        e.printStackTrace();
+                    } catch (ClassNotFoundException ignored) {
                     }
-                    if(type2 != null) {
+                    if (type2 != null) {
                         types2[i] = type2;
-                    }else{
+                    } else {
                         types2[i] = type;
                     }
-                }else{
+                } else {
                     types2[i] = type;
                 }
             }
-            try {
-                this.method = cls.getDeclaredMethod(field.getName(), types);
-            }catch (Exception e){
-                e.printStackTrace();
-                if(arrayset){
-                    this.method = cls.getDeclaredMethod(field.getName(), types2);
+            boolean allTypesResolved = true;
+            for (Class<?> t : types) {
+                if (t == null) {
+                    allTypesResolved = false;
+                    break;
                 }
             }
-            this.method.setAccessible(true);
+            if (allTypesResolved) {
+                try {
+                    this.method = cls.getDeclaredMethod(field.getName(), types);
+                } catch (Exception e) {
+                    if (arrayset) {
+                        try {
+                            this.method = cls.getDeclaredMethod(field.getName(), types2);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+            if (this.method == null) {
+                for (Method m : cls.getDeclaredMethods()) {
+                    if (m.getName().equals(field.getName()) && m.getParameterTypes().length == typeNames.length) {
+                        boolean compatible = true;
+                        Class<?>[] paramTypes = m.getParameterTypes();
+                        for (int j = 0; j < paramTypes.length; j++) {
+                            if (types[j] != null && !paramTypes[j].isAssignableFrom(types[j])
+                                    && !types[j].isAssignableFrom(paramTypes[j])) {
+                                compatible = false;
+                                break;
+                            }
+                        }
+                        if (compatible) {
+                            this.method = m;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (this.method != null) {
+                this.method.setAccessible(true);
+            }
         } else {
             for (Method method : cls.getDeclaredMethods()) {
                 if (method.getName().equals(field.getName())) {
@@ -114,6 +153,9 @@ public class RefStaticMethod<T> {
 
 
     public T call(Object... params) {
+        if (method == null) {
+            return null;
+        }
         T obj = null;
         try {
             obj = (T) method.invoke(null, params);
@@ -124,6 +166,9 @@ public class RefStaticMethod<T> {
     }
 
     public T callWithException(Object... params) throws Throwable {
+        if (this.method == null) {
+            throw new NoSuchMethodException("Target static method is unresolved.");
+        }
         try {
             return (T) this.method.invoke(null, params);
         } catch (InvocationTargetException e) {

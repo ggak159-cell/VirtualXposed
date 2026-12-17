@@ -24,11 +24,15 @@ public class ClipBoardStub extends BinderInvocationProxy {
 
     private static IInterface getInterface() {
         if (BuildCompat.isOreo()) {
-            android.content.ClipboardManager cm = (android.content.ClipboardManager)
-                    VirtualCore.get().getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-            return ClipboardManagerOreo.mService.get(cm);
+            android.content.ClipboardManager cm = VirtualCore.get().getContext() != null
+                    ? (android.content.ClipboardManager) VirtualCore.get().getContext().getSystemService(Context.CLIPBOARD_SERVICE)
+                    : null;
+            if (cm != null && ClipboardManagerOreo.mService != null) {
+                return ClipboardManagerOreo.mService.get(cm);
+            }
+            return null;
         } else {
-            return ClipboardManager.getService.call();
+            return ClipboardManager.getService != null ? ClipboardManager.getService.call() : null;
         }
     }
 
@@ -49,12 +53,19 @@ public class ClipBoardStub extends BinderInvocationProxy {
     @Override
     public void inject() throws Throwable {
         super.inject();
+        IInterface proxy = getInvocationStub().getProxyInterface();
+        if (proxy == null) {
+            return;
+        }
         if (BuildCompat.isOreo()) {
-            android.content.ClipboardManager cm = (android.content.ClipboardManager)
-                    VirtualCore.get().getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-            ClipboardManagerOreo.mService.set(cm, getInvocationStub().getProxyInterface());
-        } else {
-            ClipboardManager.sService.set(getInvocationStub().getProxyInterface());
+            android.content.ClipboardManager cm = VirtualCore.get().getContext() != null
+                    ? (android.content.ClipboardManager) VirtualCore.get().getContext().getSystemService(Context.CLIPBOARD_SERVICE)
+                    : null;
+            if (cm != null && ClipboardManagerOreo.mService != null) {
+                ClipboardManagerOreo.mService.set(cm, proxy);
+            }
+        } else if (ClipboardManager.sService != null) {
+            ClipboardManager.sService.set(proxy);
         }
     }
 }

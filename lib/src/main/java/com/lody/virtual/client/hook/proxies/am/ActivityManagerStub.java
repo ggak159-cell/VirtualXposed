@@ -118,8 +118,11 @@ public class ActivityManagerStub extends MethodInvocationProxy<MethodInvocationS
                     //noinspection unchecked
                     List<ActivityManager.RecentTaskInfo> infos =
                             ParceledListSliceCompat.isReturnParceledListSlice(method)
-                                    ? (List) ParceledListSlice.getList.call(_infos)
+                                    ? ParceledListSliceCompat.getList(_infos)
                                     : (List) _infos;
+                    if (infos == null) {
+                        return _infos;
+                    }
                     for (ActivityManager.RecentTaskInfo info : infos) {
                         AppTaskInfo taskInfo = VActivityManager.get().getTaskInfo(info.id);
                         if (taskInfo == null) {

@@ -135,14 +135,18 @@ public class WifiManagerStub extends BinderInvocationProxy {
         @Override
         public Object call(Object who, Method method, Object... args) throws Throwable {
             WifiInfo wifiInfo = (WifiInfo) method.invoke(who, args);
-            if (isFakeLocationEnable()) {
-                mirror.android.net.wifi.WifiInfo.mBSSID.set(wifiInfo, "00:00:00:00:00:00");
-                mirror.android.net.wifi.WifiInfo.mMacAddress.set(wifiInfo, "00:00:00:00:00:00");
+            if (wifiInfo != null && isFakeLocationEnable()) {
+                if (mirror.android.net.wifi.WifiInfo.mBSSID != null) {
+                    mirror.android.net.wifi.WifiInfo.mBSSID.set(wifiInfo, "00:00:00:00:00:00");
+                }
+                if (mirror.android.net.wifi.WifiInfo.mMacAddress != null) {
+                    mirror.android.net.wifi.WifiInfo.mMacAddress.set(wifiInfo, "00:00:00:00:00:00");
+                }
             }
             if (VASettings.Wifi.FAKE_WIFI_STATE) {
                 return createWifiInfo();
             }
-            if (wifiInfo != null) {
+            if (wifiInfo != null && mirror.android.net.wifi.WifiInfo.mMacAddress != null) {
                 mirror.android.net.wifi.WifiInfo.mMacAddress.set(wifiInfo, getDeviceInfo().wifiMac);
             }
             return wifiInfo;
@@ -242,22 +246,42 @@ public class WifiManagerStub extends BinderInvocationProxy {
     }
 
     private static WifiInfo createWifiInfo() throws Exception {
+        if (mirror.android.net.wifi.WifiInfo.ctor == null) {
+            return null;
+        }
         WifiInfo info = mirror.android.net.wifi.WifiInfo.ctor.newInstance();
+        if (info == null) {
+            return null;
+        }
         IPInfo ip = getIPInfo();
         InetAddress address = (ip != null ? ip.addr : null);
-        mirror.android.net.wifi.WifiInfo.mNetworkId.set(info, 1);
-        mirror.android.net.wifi.WifiInfo.mSupplicantState.set(info, SupplicantState.COMPLETED);
-        mirror.android.net.wifi.WifiInfo.mBSSID.set(info, VASettings.Wifi.BSSID);
-        mirror.android.net.wifi.WifiInfo.mMacAddress.set(info, VASettings.Wifi.MAC);
-        mirror.android.net.wifi.WifiInfo.mIpAddress.set(info, address);
-        mirror.android.net.wifi.WifiInfo.mLinkSpeed.set(info, 65);
-        if (Build.VERSION.SDK_INT >= 21) {
+        if (mirror.android.net.wifi.WifiInfo.mNetworkId != null) {
+            mirror.android.net.wifi.WifiInfo.mNetworkId.set(info, 1);
+        }
+        if (mirror.android.net.wifi.WifiInfo.mSupplicantState != null) {
+            mirror.android.net.wifi.WifiInfo.mSupplicantState.set(info, SupplicantState.COMPLETED);
+        }
+        if (mirror.android.net.wifi.WifiInfo.mBSSID != null) {
+            mirror.android.net.wifi.WifiInfo.mBSSID.set(info, VASettings.Wifi.BSSID);
+        }
+        if (mirror.android.net.wifi.WifiInfo.mMacAddress != null) {
+            mirror.android.net.wifi.WifiInfo.mMacAddress.set(info, VASettings.Wifi.MAC);
+        }
+        if (mirror.android.net.wifi.WifiInfo.mIpAddress != null) {
+            mirror.android.net.wifi.WifiInfo.mIpAddress.set(info, address);
+        }
+        if (mirror.android.net.wifi.WifiInfo.mLinkSpeed != null) {
+            mirror.android.net.wifi.WifiInfo.mLinkSpeed.set(info, 65);
+        }
+        if (Build.VERSION.SDK_INT >= 21 && mirror.android.net.wifi.WifiInfo.mFrequency != null) {
             mirror.android.net.wifi.WifiInfo.mFrequency.set(info, 5000); // MHz
         }
-        mirror.android.net.wifi.WifiInfo.mRssi.set(info, 200); // MAX_RSSI
-        if (mirror.android.net.wifi.WifiInfo.mWifiSsid != null) {
+        if (mirror.android.net.wifi.WifiInfo.mRssi != null) {
+            mirror.android.net.wifi.WifiInfo.mRssi.set(info, 200); // MAX_RSSI
+        }
+        if (mirror.android.net.wifi.WifiInfo.mWifiSsid != null && WifiSsid.createFromAsciiEncoded != null) {
             mirror.android.net.wifi.WifiInfo.mWifiSsid.set(info, WifiSsid.createFromAsciiEncoded.call(VASettings.Wifi.SSID));
-        } else {
+        } else if (mirror.android.net.wifi.WifiInfo.mSSID != null) {
             mirror.android.net.wifi.WifiInfo.mSSID.set(info, VASettings.Wifi.SSID);
         }
         return info;

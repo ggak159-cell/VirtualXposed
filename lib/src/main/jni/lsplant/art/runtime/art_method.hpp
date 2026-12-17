@@ -271,19 +271,28 @@ public:
         data_offset = entry_point_offset - kPointerSize;
 
         if (sdk_int >= kSdkMarshmallow) [[likely]] {
-            if (auto access_flags_field = JNI_GetFieldID(env, executable, "accessFlags", "I");
-                access_flags_field) {
-                uint32_t real_flags = JNI_GetIntField(env, first_ctor, access_flags_field);
-                for (size_t i = 0; i < art_method_size; i += sizeof(uint32_t)) {
-                    if (*reinterpret_cast<uint32_t *>(reinterpret_cast<uintptr_t>(first) + i) ==
-                        real_flags) {
-                        access_flags_offset = i;
-                        break;
+            if (sdk_int < kSdkUpsideDownCake) {
+                // In OpenJDK 17 / Android 14+ (API 34+), java.lang.reflect.Executable removed the accessFlags field.
+                // On API 23-33, accessFlags is present on Executable/AbstractMethod.
+                // Query directly and clear any exception to prevent JNIHelper error logging.
+                jfieldID access_flags_field = env->GetFieldID(executable.get(), "accessFlags", "I");
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                    access_flags_field = nullptr;
+                }
+                if (access_flags_field) {
+                    uint32_t real_flags = env->GetIntField(first_ctor.get(), access_flags_field);
+                    for (size_t i = 0; i < art_method_size; i += sizeof(uint32_t)) {
+                        if (*reinterpret_cast<uint32_t *>(reinterpret_cast<uintptr_t>(first) + i) ==
+                            real_flags) {
+                            access_flags_offset = i;
+                            break;
+                        }
                     }
                 }
             }
             if (access_flags_offset == 0) {
-                LOGW("Failed to find accessFlags field. Fallback to 4.");
+                LOGD("Using default accessFlags offset 4.");
                 access_flags_offset = 4U;
             }
         } else {

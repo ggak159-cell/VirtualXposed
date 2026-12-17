@@ -1105,7 +1105,10 @@ public class MethodProxies {
         @Override
         public Object call(Object who, Method method, Object... args) throws Throwable {
             try {
-                return UserInfo.ctor.newInstance(0, "user", VUserInfo.FLAG_PRIMARY);
+                if (UserInfo.ctor != null) {
+                    int flag = UserInfo.FLAG_PRIMARY != null ? UserInfo.FLAG_PRIMARY.get() : VUserInfo.FLAG_PRIMARY;
+                    return UserInfo.ctor.newInstance(0, "user", flag);
+                }
             } catch (Throwable e) {
                 e.printStackTrace();
             }
@@ -1357,9 +1360,12 @@ public class MethodProxies {
                     intent = intent.getParcelableExtra("_VA_|_intent_");
                 }
                 SpecialComponentList.unprotectIntent(intent);
-                if (Build.VERSION.SDK_INT > Build.VERSION_CODES.JELLY_BEAN) {
+                if (mOld == null) {
+                    return;
+                }
+                if (Build.VERSION.SDK_INT > Build.VERSION_CODES.JELLY_BEAN && IIntentReceiverJB.performReceive != null) {
                     IIntentReceiverJB.performReceive.call(mOld, intent, resultCode, data, extras, ordered, sticky, sendingUser);
-                } else {
+                } else if (mirror.android.content.IIntentReceiver.performReceive != null) {
                     mirror.android.content.IIntentReceiver.performReceive.call(mOld, intent, resultCode, data, extras, ordered, sticky);
                 }
             }

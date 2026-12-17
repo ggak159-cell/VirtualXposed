@@ -258,12 +258,14 @@ public class VActivityManager {
     }
 
     private static void appendTimelineIfPresent(Bundle bundle, String pkg, int userId) {
-        if (bundle == null || bundle.containsKey(Diagnostics.EXTRA_TIMELINE)) {
+        if (bundle == null) {
             return;
         }
-        String timeline = Diagnostics.formatLaunchTimelineSummary(pkg, userId);
-        if (timeline != null && !timeline.isEmpty()) {
-            bundle.putString(Diagnostics.EXTRA_TIMELINE, timeline);
+        String localTimeline = Diagnostics.formatLaunchTimelineSummary(pkg, userId);
+        String remoteTimeline = bundle.getString(Diagnostics.EXTRA_TIMELINE);
+        String combined = Diagnostics.mergeTimelineSummaries(localTimeline, remoteTimeline);
+        if (combined != null && !combined.isEmpty()) {
+            bundle.putString(Diagnostics.EXTRA_TIMELINE, combined);
         }
     }
 
@@ -522,15 +524,20 @@ public class VActivityManager {
 
     public void sendActivityResult(IBinder resultTo, String resultWho, int requestCode) {
         ActivityClientRecord r = mActivities.get(resultTo);
-        if (r != null && r.activity != null) {
+        if (r != null && r.activity != null && ActivityThread.sendActivityResult != null) {
             Object mainThread = VirtualCore.mainThread();
-            ActivityThread.sendActivityResult.call(mainThread, resultTo, resultWho, requestCode, 0, null);
+            if (mainThread != null) {
+                ActivityThread.sendActivityResult.call(mainThread, resultTo, resultWho, requestCode, 0, null);
+            }
         }
     }
 
     public IInterface acquireProviderClient(int userId, ProviderInfo info) throws RemoteException {
         IBinder binder = callThrowingWithReconnect("acquireProviderClient",
                 service -> service.acquireProviderClient(userId, info));
+        if (binder == null || ContentProviderNative.asInterface == null) {
+            return null;
+        }
         return ContentProviderNative.asInterface.call(binder);
     }
 
