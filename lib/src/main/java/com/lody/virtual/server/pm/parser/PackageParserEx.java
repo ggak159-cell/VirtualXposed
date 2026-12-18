@@ -57,7 +57,25 @@ public class PackageParserEx {
 
     private static final String TAG = PackageParserEx.class.getSimpleName();
 
-    private static final ArrayMap<String, String[]> sSharedLibCache = new ArrayMap<>();
+    private static final ArrayMap<String, HostPackageLayout> sHostLayoutCache = new ArrayMap<>();
+
+    private static final class HostPackageLayout {
+        final String sourceDir;
+        final String publicSourceDir;
+        final String[] splitSourceDirs;
+        final String[] splitPublicSourceDirs;
+        final String[] sharedLibraryFiles;
+        final String nativeLibraryDir;
+
+        HostPackageLayout(ApplicationInfo hostInfo) {
+            this.sourceDir = hostInfo.sourceDir;
+            this.publicSourceDir = hostInfo.publicSourceDir;
+            this.splitSourceDirs = hostInfo.splitSourceDirs != null ? hostInfo.splitSourceDirs.clone() : null;
+            this.splitPublicSourceDirs = hostInfo.splitPublicSourceDirs != null ? hostInfo.splitPublicSourceDirs.clone() : null;
+            this.sharedLibraryFiles = hostInfo.sharedLibraryFiles != null ? hostInfo.sharedLibraryFiles.clone() : new String[0];
+            this.nativeLibraryDir = hostInfo.nativeLibraryDir;
+        }
+    }
 
     private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
 
@@ -720,12 +738,8 @@ public class PackageParserEx {
         ai.publicSourceDir = ps.apkPath;
         ai.sourceDir = ps.apkPath;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            ai.splitSourceDirs = new String[]{ps.apkPath};
+            ai.splitSourceDirs = discoverSiblingSplitApks(ps.apkPath);
             ai.splitPublicSourceDirs = ai.splitSourceDirs;
-            if (Build.VERSION.SDK_INT >= 28) {
-                ai.splitSourceDirs = null;
-                ai.splitPublicSourceDirs = null;
-            }
             if (ApplicationInfoL.scanSourceDir != null) {
                 ApplicationInfoL.scanSourceDir.set(ai, ai.dataDir);
             }
@@ -739,20 +753,98 @@ public class PackageParserEx {
         }
 
         if (ps.dependSystem) {
-            String[] sharedLibraryFiles = sSharedLibCache.get(ps.packageName);
-            if (sharedLibraryFiles == null) {
+            HostPackageLayout hostLayout;
+            synchronized (sHostLayoutCache) {
+                hostLayout = sHostLayoutCache.get(ps.packageName);
+            }
+            if (hostLayout == null) {
                 PackageManager hostPM = VirtualCore.get().getUnHookPackageManager();
-                try {
-                    ApplicationInfo hostInfo = hostPM.getApplicationInfo(ps.packageName, PackageManager.GET_SHARED_LIBRARY_FILES);
-                    sharedLibraryFiles = hostInfo.sharedLibraryFiles;
-                    if (sharedLibraryFiles == null) sharedLibraryFiles = new String[0];
-                    sSharedLibCache.put(ps.packageName, sharedLibraryFiles);
-                } catch (PackageManager.NameNotFoundException e) {
-                    e.printStackTrace();
+                if (hostPM != null) {
+                    try {
+                        ApplicationInfo hostInfo = hostPM.getApplicationInfo(
+                                ps.packageName, PackageManager.GET_SHARED_LIBRARY_FILES | PackageManager.GET_META_DATA);
+                        if (hostInfo != null) {
+                            hostLayout = new HostPackageLayout(hostInfo);
+                            synchronized (sHostLayoutCache) {
+                                sHostLayoutCache.put(ps.packageName, hostLayout);
+                            }
+                        }
+                    } catch (PackageManager.NameNotFoundException e) {
+                        VLog.w(TAG, "Host ApplicationInfo lookup failed for %s: %s", ps.packageName, e.getMessage());
+                    }
                 }
             }
-            ai.sharedLibraryFiles = sharedLibraryFiles;
+            if (hostLayout != null) {
+                applyHostLayout(ai, hostLayout);
+            }
         }
+    }
+
+    private static String[] discoverSiblingSplitApks(String baseApkPath) {
+        if (baseApkPath == null) {
+            return null;
+        }
+        File baseFile = new File(baseApkPath);
+        File parent = baseFile.getParentFile();
+        if (parent == null || !parent.isDirectory() || !"base.apk".equals(baseFile.getName())) {
+            return null;
+        }
+        File[] children = parent.listFiles();
+        if (children == null || children.length == 0) {
+            return null;
+        }
+        List<String> splits = new ArrayList<>();
+        for (File child : children) {
+            String name = child.getName();
+            if (child.isFile() && !"base.apk".equals(name) && name.startsWith("split_") && name.endsWith(".apk")) {
+                splits.add(child.getPath());
+            }
+        }
+        return splits.isEmpty() ? null : splits.toArray(new String[0]);
+    }
+
+    private static void applyHostLayout(ApplicationInfo ai, HostPackageLayout hostLayout) {
+        if (ai == null || hostLayout == null) {
+            return;
+        }
+        if (hostLayout.sourceDir != null && new File(hostLayout.sourceDir).exists()) {
+            ai.sourceDir = hostLayout.sourceDir;
+            ai.publicSourceDir = hostLayout.publicSourceDir != null ? hostLayout.publicSourceDir : hostLayout.sourceDir;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            if (hostLayout.splitSourceDirs != null && hostLayout.splitSourceDirs.length > 0) {
+                ai.splitSourceDirs = hostLayout.splitSourceDirs.clone();
+                ai.splitPublicSourceDirs = hostLayout.splitPublicSourceDirs != null
+                        ? hostLayout.splitPublicSourceDirs.clone()
+                        : hostLayout.splitSourceDirs.clone();
+            }
+        }
+        if (hostLayout.sharedLibraryFiles != null) {
+            ai.sharedLibraryFiles = hostLayout.sharedLibraryFiles.clone();
+        }
+        if ((ai.nativeLibraryDir == null || !hasNativeLibraries(ai.nativeLibraryDir))
+                && hostLayout.nativeLibraryDir != null && new File(hostLayout.nativeLibraryDir).isDirectory()) {
+            ai.nativeLibraryDir = hostLayout.nativeLibraryDir;
+        }
+    }
+
+    public static void applyHostSplitAndLibraryInfo(ApplicationInfo ai, ApplicationInfo hostInfo) {
+        if (ai == null || hostInfo == null) {
+            return;
+        }
+        applyHostLayout(ai, new HostPackageLayout(hostInfo));
+    }
+
+    private static boolean hasNativeLibraries(String dirPath) {
+        if (dirPath == null || dirPath.isEmpty()) {
+            return false;
+        }
+        File dir = new File(dirPath);
+        if (!dir.isDirectory()) {
+            return false;
+        }
+        String[] files = dir.list();
+        return files != null && files.length > 0;
     }
 
     private static void initApplicationAsUser(ApplicationInfo ai, int userId) {

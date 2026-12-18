@@ -41,7 +41,6 @@
         <activity
             android:name=".home.LoadingActivity"
             android:excludeFromRecents="true"
-            android:noHistory="true"
             android:screenOrientation="portrait"
             android:taskAffinity="va.task.loading"
             android:theme="@style/TransparentTheme" />

@@ -9,6 +9,8 @@ import android.os.Bundle;
 import android.os.IInterface;
 import android.os.ParcelFileDescriptor;
 
+import com.lody.virtual.client.core.VirtualCore;
+import com.lody.virtual.client.fixer.AttributionSourceUtils;
 import com.lody.virtual.client.hook.base.MethodBox;
 import com.lody.virtual.helper.utils.OSUtils;
 import com.lody.virtual.helper.utils.VLog;
@@ -218,7 +220,9 @@ public class ProviderHook implements InvocationHandler {
     }
 
     protected void processArgs(Method method, Object... args) {
-
+        if (args != null && VirtualCore.get().isVAppProcess()) {
+            AttributionSourceUtils.rewriteAllAttributionSources(args);
+        }
     }
 
     public interface HookFetcher {

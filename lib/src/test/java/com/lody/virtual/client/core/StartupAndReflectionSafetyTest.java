@@ -560,8 +560,68 @@ public class StartupAndReflectionSafetyTest {
 
         // Verify ApplicationThreadCompat.asInterface handles null and mock binders safely
         assertNull(com.lody.virtual.helper.compat.ApplicationThreadCompat.asInterface(null));
+        assertTrue(com.lody.virtual.helper.compat.ApplicationThreadCompat.describeResolutionFailure(null).contains("hiddenApi="));
         // Verify VClientImpl.getAppThread() does not throw
         IBinder appThread = VClientImpl.get().getAppThread();
         // appThread may be null in unit test environment, but call must complete safely
+    }
+
+    @Test
+    public void test15_attachClientReportsDistinctAppThreadFailureDiagnostics() throws Exception {
+        Application appCtx = ApplicationProvider.getApplicationContext();
+        VActivityManagerService.systemReady(appCtx);
+        VActivityManagerService ams = VActivityManagerService.get();
+
+        ApplicationInfo ai = new ApplicationInfo();
+        ai.packageName = "com.android.chrome";
+        ai.processName = "com.android.chrome";
+
+        Class<?> prClass = Class.forName("com.lody.virtual.server.am.ProcessRecord");
+        Constructor<?> prCtor = prClass.getDeclaredConstructor(ApplicationInfo.class, String.class, int.class, int.class);
+        prCtor.setAccessible(true);
+        Object targetApp = prCtor.newInstance(ai, ai.processName, 10099, 0);
+
+        Method attachMethod = VActivityManagerService.class.getDeclaredMethod("attachClient", prClass, int.class, IBinder.class);
+        attachMethod.setAccessible(true);
+
+        // Case 1: client.getAppThread() returns null
+        IVClient nullThreadClient = new IVClient.Stub() {
+            @Override public void scheduleReceiver(String pn, ComponentName comp, Intent i, PendingResultData rd) {}
+            @Override public void scheduleNewIntent(String c, IBinder t, Intent i) {}
+            @Override public void finishActivity(IBinder t) {}
+            @Override public IBinder createProxyService(ComponentName c, IBinder binder) { return null; }
+            @Override public IBinder acquireProviderClient(ProviderInfo info) { return null; }
+            @Override public IBinder getAppThread() { return null; }
+            @Override public IBinder getToken() { return null; }
+            @Override public String getDebugInfo() { return "nullAppThread"; }
+        };
+        Diagnostics.clear();
+        boolean attachedNull = (boolean) attachMethod.invoke(ams, targetApp, 6039, nullThreadClient.asBinder());
+        assertFalse(attachedNull);
+        Diagnostics.DiagnosticRecord nullRec = Diagnostics.getLastErrorForPackage("com.android.chrome");
+        assertNotNull(nullRec);
+        assertTrue("Expected null appThread diagnostic, got: " + nullRec.summary,
+                nullRec.summary.contains("getAppThread() returned null binder"));
+
+        // Case 2: client.getAppThread() throws RemoteException
+        IVClient throwingClient = new IVClient.Stub() {
+            @Override public void scheduleReceiver(String pn, ComponentName comp, Intent i, PendingResultData rd) {}
+            @Override public void scheduleNewIntent(String c, IBinder t, Intent i) {}
+            @Override public void finishActivity(IBinder t) {}
+            @Override public IBinder createProxyService(ComponentName c, IBinder binder) { return null; }
+            @Override public IBinder acquireProviderClient(ProviderInfo info) { return null; }
+            @Override public IBinder getAppThread() throws android.os.RemoteException {
+                throw new android.os.RemoteException("ipc failed");
+            }
+            @Override public IBinder getToken() { return null; }
+            @Override public String getDebugInfo() { return "throwing"; }
+        };
+        Diagnostics.clear();
+        boolean attachedThrow = (boolean) attachMethod.invoke(ams, targetApp, 6040, throwingClient.asBinder());
+        assertFalse(attachedThrow);
+        Diagnostics.DiagnosticRecord throwRec = Diagnostics.getLastErrorForPackage("com.android.chrome");
+        assertNotNull(throwRec);
+        assertTrue("Expected RemoteException diagnostic, got: " + throwRec.summary,
+                throwRec.summary.contains("getAppThread() threw RemoteException"));
     }
 }

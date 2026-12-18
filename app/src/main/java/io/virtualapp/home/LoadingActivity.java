@@ -50,6 +50,7 @@ public class LoadingActivity extends VActivity {
     private final AtomicBoolean mTerminalHandled = new AtomicBoolean(false);
     private volatile boolean mOpened;
     private volatile boolean mDialogShown;
+    private volatile boolean mForeground;
     private String mPackageName;
     private int mUserId;
     private Runnable mTimeoutRunnable;
@@ -290,20 +291,20 @@ public class LoadingActivity extends VActivity {
         final int launchUserId = mUserId;
         final String launchPkg = mPackageName;
         mTimeoutRunnable = () -> {
-            if (mTerminalHandled.get() || isFinishing()) {
+            if (mTerminalHandled.get() || mOpened || mDialogShown || isFinishing()) {
                 return;
             }
             VUiKit.defer().when(() -> resolveLaunchFailureInfo(launchPkg, launchUserId))
                     .done(info -> {
-                        if (!mTerminalHandled.get() && !isFinishing()) {
+                        if (!mTerminalHandled.get() && !mOpened && !mDialogShown && !isFinishing()) {
                             String timeoutMsg = getString(R.string.open_app_timeout_detail, displayName, info.detail);
-                            showDetailedErrorDialog(info.code, timeoutMsg);
+                            deliverErrorDialog(info.code, timeoutMsg);
                         }
                     })
                     .fail(err -> {
-                        if (!mTerminalHandled.get() && !isFinishing()) {
+                        if (!mTerminalHandled.get() && !mOpened && !mDialogShown && !isFinishing()) {
                             LaunchFailureInfo fallbackInfo = classifyThrowable(launchPkg, launchUserId, err);
-                            showDetailedErrorDialog(
+                            deliverErrorDialog(
                                     fallbackInfo.code,
                                     getString(R.string.open_app_timeout_detail, displayName, fallbackInfo.detail)
                             );
@@ -489,16 +490,24 @@ public class LoadingActivity extends VActivity {
     }
 
     private String withTimeline(String message, String pkg, int userId, String remoteTimeline) {
-        String timeline = !TextUtils.isEmpty(remoteTimeline)
-                ? remoteTimeline
-                : Diagnostics.formatLaunchTimelineSummary(pkg, userId);
-        if (TextUtils.isEmpty(timeline)) {
+        String body = message;
+        String effectiveRemote = remoteTimeline;
+        if (TextUtils.isEmpty(effectiveRemote) && !TextUtils.isEmpty(message)) {
+            int marker = message.lastIndexOf("Timeline:");
+            if (marker >= 0) {
+                effectiveRemote = message.substring(marker + "Timeline:".length()).trim();
+                body = message.substring(0, marker).trim();
+            }
+        }
+        String localTimeline = Diagnostics.formatLaunchTimelineSummary(pkg, userId);
+        String merged = Diagnostics.mergeTimelineSummaries(localTimeline, effectiveRemote);
+        if (TextUtils.isEmpty(merged)) {
             return message;
         }
-        if (!TextUtils.isEmpty(message) && message.contains(timeline)) {
-            return message;
+        if (!TextUtils.isEmpty(body) && body.contains(merged)) {
+            return body;
         }
-        return (TextUtils.isEmpty(message) ? "" : message + "\n") + "Timeline: " + timeline;
+        return (TextUtils.isEmpty(body) ? "" : body + "\n") + "Timeline: " + merged;
     }
 
     private String buildDiagnosticSummary(String fallback) {
@@ -513,16 +522,45 @@ public class LoadingActivity extends VActivity {
         }
     }
 
-    private void showDetailedErrorDialog(String code, String detail) {
-        if (isFinishing()) {
+    private void deliverErrorDialog(String code, String detail) {
+        if (mOpened || mDialogShown || isFinishing()) {
             return;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && isDestroyed()) {
             return;
         }
-        if (!mTerminalHandled.compareAndSet(false, true)) {
+        if (!mForeground) {
+            if (!mTerminalHandled.compareAndSet(false, true)) {
+                return;
+            }
+            cancelTimeout();
+            Intent foregroundIntent = new Intent(this, LoadingActivity.class);
+            foregroundIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            foregroundIntent.putExtra(PKG_NAME_ARGUMENT, mPackageName);
+            foregroundIntent.putExtra(KEY_USER, mUserId);
+            foregroundIntent.putExtra(KEY_ERROR_CODE, code);
+            foregroundIntent.putExtra(KEY_ERROR_MESSAGE, detail);
+            try {
+                startActivity(foregroundIntent);
+            } catch (Throwable ignored) {
+                mTerminalHandled.set(false);
+                showDetailedErrorDialog(code, detail);
+            }
             return;
         }
+        showDetailedErrorDialog(code, detail);
+    }
+
+    private void showDetailedErrorDialog(String code, String detail) {
+        if (isFinishing() || mDialogShown || mOpened) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && isDestroyed()) {
+            return;
+        }
+        mTerminalHandled.set(true);
         cancelTimeout();
         mDialogShown = true;
         if (loadingView != null) {
@@ -563,15 +601,41 @@ public class LoadingActivity extends VActivity {
         public void onAppLaunchFailed(String packageName, int userId, String errorCode, String detail) throws RemoteException {
             runOnUiThread(() -> {
                 if (!mOpened && !isFinishing() && !mDialogShown) {
-                    showDetailedErrorDialog(errorCode, withTimeline(detail, packageName, userId, null));
+                    deliverErrorDialog(errorCode, withTimeline(detail, packageName, userId, null));
                 }
             });
         }
     };
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent == null) {
+            return;
+        }
+        String pkg = intent.getStringExtra(PKG_NAME_ARGUMENT);
+        if (!TextUtils.isEmpty(pkg)) {
+            mPackageName = pkg;
+        }
+        int user = intent.getIntExtra(KEY_USER, -1);
+        if (user >= 0) {
+            mUserId = user;
+        }
+        String errorMsg = intent.getStringExtra(KEY_ERROR_MESSAGE);
+        if (!TextUtils.isEmpty(errorMsg)) {
+            String errorCode = intent.getStringExtra(KEY_ERROR_CODE);
+            showDetailedErrorDialog(
+                    !TextUtils.isEmpty(errorCode) ? errorCode : Diagnostics.STUB_ACTIVITY_FAILED,
+                    errorMsg
+            );
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        mForeground = true;
         if (loadingView != null && !mDialogShown) {
             loadingView.startAnim();
         }
@@ -579,9 +643,18 @@ public class LoadingActivity extends VActivity {
 
     @Override
     protected void onPause() {
+        mForeground = false;
         super.onPause();
         if (loadingView != null) {
             loadingView.stopAnim();
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (mOpened && !mDialogShown && !isFinishing()) {
+            finish();
         }
     }
 

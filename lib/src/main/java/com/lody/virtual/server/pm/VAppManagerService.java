@@ -476,7 +476,8 @@ public class VAppManagerService implements IAppManager {
             dependSystem = false;
         }
 
-        NativeLibraryHelperCompat.copyNativeBinaries(new File(path), libDir);
+        NativeLibraryHelperCompat.copyNativeBinaries(packageFile, libDir);
+        copySplitNativeBinaries(pkg.packageName, packageFile, libDir);
         if (!dependSystem) {
             File privatePackageFile = new File(appDir, "base.apk");
             File parentFolder = privatePackageFile.getParentFile();
@@ -567,6 +568,59 @@ public class VAppManagerService implements IAppManager {
             }
         }
         return false;
+    }
+
+    private void copySplitNativeBinaries(String packageName, File primaryPackageFile, File libDir) {
+        if (primaryPackageFile == null || libDir == null) {
+            return;
+        }
+        java.util.LinkedHashSet<String> splitPaths = new java.util.LinkedHashSet<>();
+        try {
+            android.content.pm.PackageManager hostPm = VirtualCore.get().getUnHookPackageManager();
+            if (hostPm != null && packageName != null) {
+                android.content.pm.ApplicationInfo hostInfo = hostPm.getApplicationInfo(
+                        packageName, android.content.pm.PackageManager.GET_SHARED_LIBRARY_FILES);
+                if (hostInfo != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && hostInfo.splitSourceDirs != null) {
+                        for (String s : hostInfo.splitSourceDirs) {
+                            if (s != null && !s.isEmpty()) {
+                                splitPaths.add(s);
+                            }
+                        }
+                    }
+                    if (hostInfo.sharedLibraryFiles != null) {
+                        for (String s : hostInfo.sharedLibraryFiles) {
+                            if (s != null && !s.isEmpty()) {
+                                splitPaths.add(s);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        File parent = primaryPackageFile.getParentFile();
+        if (parent != null && parent.isDirectory() && "base.apk".equals(primaryPackageFile.getName())) {
+            File[] siblings = parent.listFiles();
+            if (siblings != null) {
+                for (File sibling : siblings) {
+                    String name = sibling.getName();
+                    if (sibling.isFile() && !"base.apk".equals(name)
+                            && name.startsWith("split_") && name.endsWith(".apk")) {
+                        splitPaths.add(sibling.getPath());
+                    }
+                }
+            }
+        }
+        String primaryPath = primaryPackageFile.getAbsolutePath();
+        for (String splitPath : splitPaths) {
+            if (!primaryPath.equals(splitPath)) {
+                File splitFile = new File(splitPath);
+                if (splitFile.exists() && splitFile.isFile()) {
+                    NativeLibraryHelperCompat.copyNativeBinaries(splitFile, libDir);
+                }
+            }
+        }
     }
 
     private void chmodPackageDictionary(File packageFile) {

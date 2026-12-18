@@ -3,6 +3,8 @@ package com.lody.virtual.client.hook.base;
 import android.text.TextUtils;
 import android.util.Log;
 
+import com.lody.virtual.client.core.VirtualCore;
+import com.lody.virtual.client.fixer.AttributionSourceUtils;
 import com.lody.virtual.client.hook.utils.MethodParameterUtils;
 import com.lody.virtual.helper.utils.VLog;
 
@@ -50,6 +52,20 @@ public class MethodInvocationStub<T> {
             mProxyInterface = (T) Proxy.newProxyInstance(baseInterface.getClass().getClassLoader(), proxyInterfaces, new HookInvocationHandler());
         } else {
             VLog.d(TAG, "Unable to build HookDelegate: %s.", getIdentityName());
+        }
+    }
+
+    public static boolean isHooked(Object proxy) {
+        if (proxy == null || !Proxy.isProxyClass(proxy.getClass())) {
+            return false;
+        }
+        try {
+            InvocationHandler handler = Proxy.getInvocationHandler(proxy);
+            return handler != null
+                    && handler.getClass().getEnclosingClass() == MethodInvocationStub.class
+                    && "HookInvocationHandler".equals(handler.getClass().getSimpleName());
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -166,6 +182,9 @@ public class MethodInvocationStub<T> {
     private class HookInvocationHandler implements InvocationHandler {
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            if (args != null && VirtualCore.get().isVAppProcess()) {
+                AttributionSourceUtils.rewriteAllAttributionSources(args);
+            }
             MethodProxy methodProxy = getMethodProxy(method.getName());
             boolean useProxy = (methodProxy != null && methodProxy.isEnable());
             boolean mightLog = (mInvocationLoggingCondition != LogInvocation.Condition.NEVER) ||

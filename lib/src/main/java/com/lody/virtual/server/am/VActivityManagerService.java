@@ -28,6 +28,7 @@ import android.os.Process;
 import android.os.RemoteException;
 import android.os.SystemClock;
 
+import com.lody.virtual.GmsSupport;
 import com.lody.virtual.client.IVClient;
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.env.SpecialComponentList;
@@ -113,6 +114,18 @@ public class VActivityManagerService implements IActivityManager {
     private static ServiceInfo resolveServiceInfo(Intent service, int userId) {
         if (service != null) {
             ServiceInfo serviceInfo = VirtualCore.get().resolveServiceInfo(service, userId);
+            if (serviceInfo == null && service.getComponent() != null) {
+                String pkg = service.getComponent().getPackageName();
+                if (GmsSupport.isGmsPackage(pkg)) {
+                    try {
+                        if (!VirtualCore.get().isAppInstalledAsUser(userId, pkg)) {
+                            GmsSupport.installGoogleService(userId);
+                            serviceInfo = VirtualCore.get().resolveServiceInfo(service, userId);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
             if (serviceInfo != null) {
                 return serviceInfo;
             }
@@ -875,8 +888,11 @@ public class VActivityManagerService implements IActivityManager {
         }
         IInterface thread = null;
         Throwable appThreadErr = null;
+        IBinder appThreadBinder = null;
+        boolean gotAppThreadBinder = false;
         try {
-            IBinder appThreadBinder = client.getAppThread();
+            appThreadBinder = client.getAppThread();
+            gotAppThreadBinder = (appThreadBinder != null);
             if (appThreadBinder != null) {
                 thread = ApplicationThreadCompat.asInterface(appThreadBinder);
             }
@@ -884,7 +900,18 @@ public class VActivityManagerService implements IActivityManager {
             appThreadErr = e;
         }
         if (thread == null) {
-            String reason = "attachClient: ApplicationThread could not be resolved for pid=" + pid;
+            String reason;
+            if (appThreadErr != null) {
+                reason = "attachClient: client.getAppThread() threw "
+                        + appThreadErr.getClass().getSimpleName()
+                        + " for pid=" + pid + ": " + appThreadErr.getMessage();
+            } else if (!gotAppThreadBinder) {
+                reason = "attachClient: client.getAppThread() returned null binder for pid=" + pid
+                        + " (stub mainThread/getApplicationThread unavailable)";
+            } else {
+                reason = "attachClient: ApplicationThreadCompat.asInterface returned null for pid=" + pid
+                        + " (" + ApplicationThreadCompat.describeResolutionFailure(appThreadBinder) + ")";
+            }
             Diagnostics.record(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, reason, appThreadErr);
             if (targetApp != null && targetApp.info != null) {
                 Diagnostics.recordForPackage(Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG,
@@ -1209,13 +1236,14 @@ public class VActivityManagerService implements IActivityManager {
             String reason = lastErr != null && lastErr.summary != null
                     ? lastErr.summary
                     : ("attachClient failed for pkg=" + info.packageName + " process=" + processName + " vpid=" + vpid);
+            String detail = lastErr != null ? lastErr.detail : null;
             com.lody.virtual.helper.SubsystemState.markFailed(
                     com.lody.virtual.helper.SubsystemState.Subsystem.VIRTUAL_PROCESS_MANAGER,
                     "VActivityManagerService",
                     reason);
             Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
                     Diagnostics.VIRTUAL_PROCESS_START_FAILED, TAG, info.packageName, userId,
-                    reason, (String) null);
+                    reason, detail);
             reportLaunchDiagnostic(info.packageName, userId, rec.code, rec.toString());
             return null;
         }
@@ -1607,11 +1635,12 @@ public class VActivityManagerService implements IActivityManager {
         Bundle entry = new Bundle();
         entry.putString(Diagnostics.EXTRA_ERROR_CODE, safeCode);
         entry.putString(Diagnostics.EXTRA_ERROR_MESSAGE, safeMsg);
+        String timeline = null;
         if (packageName != null) {
             entry.putString(Diagnostics.EXTRA_PACKAGE_NAME, packageName);
             Diagnostics.recordLaunchStage(packageName, userId, Diagnostics.LaunchStage.LAUNCH_FAILED, TAG,
                     "[" + safeCode + "] " + safeMsg);
-            String timeline = Diagnostics.formatLaunchTimelineSummary(packageName, userId);
+            timeline = Diagnostics.formatLaunchTimelineSummary(packageName, userId);
             if (timeline != null && !timeline.isEmpty()) {
                 entry.putString(Diagnostics.EXTRA_TIMELINE, timeline);
             }
@@ -1631,7 +1660,11 @@ public class VActivityManagerService implements IActivityManager {
         }
         if (callback != null) {
             try {
-                callback.onAppLaunchFailed(packageName, userId, safeCode, safeMsg);
+                String callbackDetail = safeMsg;
+                if (timeline != null && !timeline.isEmpty() && !callbackDetail.contains("Timeline:")) {
+                    callbackDetail = (callbackDetail.isEmpty() ? "" : callbackDetail + "\n") + "Timeline: " + timeline;
+                }
+                callback.onAppLaunchFailed(packageName, userId, safeCode, callbackDetail);
             } catch (Throwable ignored) {
             }
         }

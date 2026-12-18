@@ -157,8 +157,16 @@ public final class VClientImpl extends IVClient.Stub {
 
     private final Map<String, ClassLoader> mClassLoaderCache = new java.util.HashMap<>();
 
+    private static boolean isSystemReadOnlyPath(String path) {
+        return path != null && (path.startsWith("/system/")
+                || path.startsWith("/product/")
+                || path.startsWith("/vendor/")
+                || path.startsWith("/apex/")
+                || path.startsWith("/system_ext/"));
+    }
+
     private static void ensureApkReadOnlyForApi34(String apkPath) {
-        if (Build.VERSION.SDK_INT >= 34 && apkPath != null) {
+        if (Build.VERSION.SDK_INT >= 34 && apkPath != null && !isSystemReadOnlyPath(apkPath)) {
             try {
                 File f = new File(apkPath);
                 if (f.exists() && f.canWrite()) {
@@ -188,6 +196,113 @@ public final class VClientImpl extends IVClient.Stub {
                 ensureApkReadOnlyForApi34(splitPath);
             }
         }
+        if (info.sharedLibraryFiles != null) {
+            for (String libApk : info.sharedLibraryFiles) {
+                ensureApkReadOnlyForApi34(libApk);
+            }
+        }
+    }
+
+    public static String buildDexPath(ApplicationInfo appInfo, String primaryApkPath) {
+        java.util.LinkedHashSet<String> paths = new java.util.LinkedHashSet<>();
+        if (primaryApkPath != null && !primaryApkPath.isEmpty()) {
+            paths.add(primaryApkPath);
+        }
+        if (appInfo != null) {
+            if (appInfo.sourceDir != null && !appInfo.sourceDir.isEmpty()) {
+                paths.add(appInfo.sourceDir);
+            }
+            if (appInfo.publicSourceDir != null && !appInfo.publicSourceDir.isEmpty()) {
+                paths.add(appInfo.publicSourceDir);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && appInfo.splitSourceDirs != null) {
+                for (String split : appInfo.splitSourceDirs) {
+                    if (split != null && !split.isEmpty()) {
+                        paths.add(split);
+                    }
+                }
+            }
+            if (appInfo.sharedLibraryFiles != null) {
+                for (String shared : appInfo.sharedLibraryFiles) {
+                    if (shared != null && !shared.isEmpty()) {
+                        paths.add(shared);
+                    }
+                }
+            }
+        }
+        if (paths.isEmpty()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String p : paths) {
+            if (sb.length() > 0) {
+                sb.append(File.pathSeparatorChar);
+            }
+            sb.append(p);
+        }
+        return sb.toString();
+    }
+
+    public static String buildNativeLibrarySearchPath(ApplicationInfo appInfo, String hostNativeLibDir,
+                                                      String primaryApkPath, String[] abis) {
+        java.util.LinkedHashSet<String> dirs = new java.util.LinkedHashSet<>();
+        if (appInfo != null && appInfo.nativeLibraryDir != null && !appInfo.nativeLibraryDir.isEmpty()) {
+            dirs.add(appInfo.nativeLibraryDir);
+        }
+        if (hostNativeLibDir != null && !hostNativeLibDir.isEmpty()) {
+            dirs.add(hostNativeLibDir);
+        }
+        java.util.LinkedHashSet<String> apks = new java.util.LinkedHashSet<>();
+        if (primaryApkPath != null && !primaryApkPath.isEmpty()) {
+            apks.add(primaryApkPath);
+        }
+        if (appInfo != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && appInfo.splitSourceDirs != null) {
+                for (String split : appInfo.splitSourceDirs) {
+                    if (split != null && !split.isEmpty()) {
+                        apks.add(split);
+                    }
+                }
+            }
+            if (appInfo.sharedLibraryFiles != null) {
+                for (String shared : appInfo.sharedLibraryFiles) {
+                    if (shared != null && !shared.isEmpty()) {
+                        apks.add(shared);
+                    }
+                }
+            }
+        }
+        if (abis != null) {
+            for (String apk : apks) {
+                for (String abi : abis) {
+                    if (abi != null && !abi.isEmpty()) {
+                        dirs.add(apk + "!/lib/" + abi);
+                    }
+                }
+            }
+        }
+        if (dirs.isEmpty()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String dir : dirs) {
+            if (sb.length() > 0) {
+                sb.append(File.pathSeparatorChar);
+            }
+            sb.append(dir);
+        }
+        return sb.toString();
+    }
+
+    private static String[] getPreferredRuntimeAbis() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            boolean is64Bit = android.os.Process.is64Bit();
+            String[] abis = is64Bit ? Build.SUPPORTED_64_BIT_ABIS : Build.SUPPORTED_32_BIT_ABIS;
+            if (abis != null && abis.length > 0) {
+                return abis;
+            }
+        }
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP ? Build.SUPPORTED_ABIS : new String[]{Build.CPU_ABI};
     }
 
     public ClassLoader getClassLoader(ApplicationInfo appInfo) {
@@ -202,6 +317,21 @@ public final class VClientImpl extends IVClient.Stub {
             ClassLoader cl = null;
             Context hostContext = VirtualCore.get().getContext();
             ClassLoader hostClassLoader = hostContext != null ? hostContext.getClassLoader() : ClassLoader.getSystemClassLoader();
+            String hostNativeLibDir = null;
+            if (VirtualCore.get().isOutsideInstalled(appInfo.packageName)) {
+                try {
+                    PackageManager hostPM = VirtualCore.get().getUnHookPackageManager();
+                    if (hostPM != null) {
+                        ApplicationInfo hostInfo = hostPM.getApplicationInfo(
+                                appInfo.packageName, PackageManager.GET_SHARED_LIBRARY_FILES | PackageManager.GET_META_DATA);
+                        if (hostInfo != null) {
+                            hostNativeLibDir = hostInfo.nativeLibraryDir;
+                            com.lody.virtual.server.pm.parser.PackageParserEx.applyHostSplitAndLibraryInfo(appInfo, hostInfo);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
             // 1. Prefer isolated LoadedApk if already resolved for this virtual package
             if (mBoundApplication != null && mBoundApplication.info != null) {
                 try {
@@ -215,7 +345,7 @@ public final class VClientImpl extends IVClient.Stub {
                 } catch (Throwable ignored) {
                 }
             }
-            // 2. Construct isolated PathClassLoader directly for the target APK
+            // 2. Construct isolated PathClassLoader with base + split APKs + sharedLibraryFiles + native lib dirs
             if (cl == null || cl == hostClassLoader) {
                 try {
                     String apkPath = appInfo.sourceDir != null ? appInfo.sourceDir : appInfo.publicSourceDir;
@@ -226,9 +356,13 @@ public final class VClientImpl extends IVClient.Stub {
                         }
                     }
                     if (apkPath != null && new File(apkPath).exists()) {
-                        ensureApkReadOnlyForApi34(apkPath);
-                        String libDir = appInfo.nativeLibraryDir;
-                        cl = new dalvik.system.PathClassLoader(apkPath, libDir, hostClassLoader);
+                        ensureAppApksReadOnlyForApi34(appInfo, apkPath);
+                        String dexPath = buildDexPath(appInfo, apkPath);
+                        String libSearchPath = buildNativeLibrarySearchPath(
+                                appInfo, hostNativeLibDir, apkPath, getPreferredRuntimeAbis());
+                        if (dexPath != null) {
+                            cl = new dalvik.system.PathClassLoader(dexPath, libSearchPath, hostClassLoader);
+                        }
                     }
                 } catch (Throwable t) {
                     Diagnostics.record(Diagnostics.CLASSLOADER_INITIALIZATION_FAILED, TAG,
@@ -269,13 +403,14 @@ public final class VClientImpl extends IVClient.Stub {
 
     @Override
     public IBinder getAppThread() {
+        if (!com.lody.virtual.helper.compat.HiddenApiCompat.isExempted()) {
+            com.lody.virtual.helper.compat.HiddenApiCompat.exemptAll();
+        }
         Object mainThread = VirtualCore.mainThread();
-        if (mainThread == null) {
-            if (ActivityThread.currentActivityThread != null) {
-                try {
-                    mainThread = ActivityThread.currentActivityThread.call();
-                } catch (Throwable ignored) {
-                }
+        if (mainThread == null && ActivityThread.currentActivityThread != null) {
+            try {
+                mainThread = ActivityThread.currentActivityThread.call();
+            } catch (Throwable ignored) {
             }
         }
         if (mainThread == null) {
@@ -285,13 +420,24 @@ public final class VClientImpl extends IVClient.Stub {
             }
         }
         if (mainThread == null) {
+            try {
+                java.lang.reflect.Field f = Class.forName("android.app.ActivityThread").getDeclaredField("sCurrentActivityThread");
+                f.setAccessible(true);
+                mainThread = f.get(null);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (mainThread == null) {
             return null;
         }
         if (ActivityThread.getApplicationThread != null) {
             try {
-                Binder b = ActivityThread.getApplicationThread.call(mainThread);
-                if (b != null) {
-                    return b;
+                Object res = ActivityThread.getApplicationThread.call(mainThread);
+                if (res instanceof IBinder) {
+                    return (IBinder) res;
+                }
+                if (res instanceof IInterface) {
+                    return ((IInterface) res).asBinder();
                 }
             } catch (Throwable ignored) {
             }
@@ -300,6 +446,9 @@ public final class VClientImpl extends IVClient.Stub {
             Object res = com.lody.virtual.helper.utils.Reflect.on(mainThread).call("getApplicationThread").get();
             if (res instanceof IBinder) {
                 return (IBinder) res;
+            }
+            if (res instanceof IInterface) {
+                return ((IInterface) res).asBinder();
             }
         } catch (Throwable ignored) {
         }
@@ -310,6 +459,9 @@ public final class VClientImpl extends IVClient.Stub {
             if (res instanceof IBinder) {
                 return (IBinder) res;
             }
+            if (res instanceof IInterface) {
+                return ((IInterface) res).asBinder();
+            }
         } catch (Throwable ignored) {
         }
         try {
@@ -318,6 +470,9 @@ public final class VClientImpl extends IVClient.Stub {
             Object res = f.get(mainThread);
             if (res instanceof IBinder) {
                 return (IBinder) res;
+            }
+            if (res instanceof IInterface) {
+                return ((IInterface) res).asBinder();
             }
         } catch (Throwable ignored) {
         }
@@ -711,16 +866,12 @@ public final class VClientImpl extends IVClient.Stub {
         NativeEngine.redirectDirectory("/sys/class/net/eth0/address", wifiMacAddressFile);
         NativeEngine.redirectDirectory("/sys/class/net/wifi/address", wifiMacAddressFile);
 
-        NativeEngine.redirectDirectory("/data/data/" + info.packageName, info.dataDir);
-        NativeEngine.redirectDirectory("/data/user/0/" + info.packageName, info.dataDir);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            NativeEngine.redirectDirectory("/data/user_de/0/" + info.packageName, info.dataDir);
-        }
         String libPath = VEnvironment.getAppLibDirectory(info.packageName).getAbsolutePath();
         String userLibPath = new File(VEnvironment.getUserSystemDirectory(userId), info.packageName + "/lib").getAbsolutePath();
-        NativeEngine.redirectDirectory(userLibPath, libPath);
-        NativeEngine.redirectDirectory("/data/data/" + info.packageName + "/lib/", libPath);
-        NativeEngine.redirectDirectory("/data/user/0/" + info.packageName + "/lib/", libPath);
+        // Register /lib/ prefixes BEFORE parent package data directories because relocate_path() returns first match.
+        for (String[] rule : buildIoRedirectRules(info.packageName, info.dataDir, libPath, userLibPath, Build.VERSION.SDK_INT)) {
+            NativeEngine.redirectDirectory(rule[0], rule[1]);
+        }
 
         VirtualStorageManager vsManager = VirtualStorageManager.get();
         String vsPath = vsManager.getVirtualStorage(info.packageName, userId);
@@ -735,6 +886,29 @@ public final class VClientImpl extends IVClient.Stub {
             }
         }
         NativeEngine.enableIORedirect();
+    }
+
+    public static List<String[]> buildIoRedirectRules(String packageName, String dataDir, String libPath,
+                                                      String userLibPath, int sdkInt) {
+        List<String[]> rules = new ArrayList<>();
+        if (userLibPath != null && libPath != null) {
+            rules.add(new String[]{userLibPath, libPath});
+        }
+        if (packageName != null && libPath != null) {
+            rules.add(new String[]{"/data/data/" + packageName + "/lib/", libPath});
+            rules.add(new String[]{"/data/user/0/" + packageName + "/lib/", libPath});
+            if (sdkInt >= Build.VERSION_CODES.N) {
+                rules.add(new String[]{"/data/user_de/0/" + packageName + "/lib/", libPath});
+            }
+        }
+        if (packageName != null && dataDir != null) {
+            rules.add(new String[]{"/data/data/" + packageName, dataDir});
+            rules.add(new String[]{"/data/user/0/" + packageName, dataDir});
+            if (sdkInt >= Build.VERSION_CODES.N) {
+                rules.add(new String[]{"/data/user_de/0/" + packageName, dataDir});
+            }
+        }
+        return rules;
     }
 
     @SuppressLint("SdCardPath")
@@ -1211,6 +1385,18 @@ public final class VClientImpl extends IVClient.Stub {
 
         @Override
         public void uncaughtException(Thread t, Throwable e) {
+            String pkg = VClientImpl.gClient.getCurrentPackage();
+            int uid = getUserId(VClientImpl.gClient.vuid);
+            String threadName = t != null ? t.getName() : "unknown";
+            Diagnostics.DiagnosticRecord rec = Diagnostics.recordForPackage(
+                    Diagnostics.VIRTUAL_PROCESS_START_FAILED,
+                    "RootThreadGroup",
+                    pkg,
+                    uid,
+                    "Uncaught exception on thread " + threadName,
+                    e
+            );
+            Diagnostics.forwardLaunchDiagnosticToServer(pkg, uid, rec.code, rec.toString());
             CrashHandler handler = VClientImpl.gClient.crashHandler;
             if (handler != null) {
                 handler.handleUncaughtException(t, e);

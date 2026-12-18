@@ -33,7 +33,11 @@ public abstract class MethodProxy {
     }
 
     public static String getAppPkg() {
-        return VClientImpl.get().getCurrentPackage();
+        try {
+            return VClientImpl.get().getCurrentPackage();
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     protected static Context getHostContext() {
@@ -113,7 +117,14 @@ public abstract class MethodProxy {
     }
 
     public boolean isAppPkg(String pkg) {
-        return VirtualCore.get().isAppInstalled(pkg);
+        if (pkg == null) {
+            return false;
+        }
+        try {
+            return VirtualCore.get().isAppInstalled(pkg);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     protected PackageManager getPM() {

@@ -2,8 +2,8 @@ package com.lody.virtual.client.hook.proxies.window.session;
 
 import android.view.WindowManager;
 
+import com.lody.virtual.client.fixer.AttributionSourceUtils;
 import com.lody.virtual.client.hook.base.StaticMethodProxy;
-import com.lody.virtual.helper.utils.ArrayUtils;
 
 import java.lang.reflect.Method;
 
@@ -18,11 +18,23 @@ import java.lang.reflect.Method;
 
     @Override
     public Object call(Object who, Method method, Object... args) throws Throwable {
-        int index = ArrayUtils.indexOfFirst(args, WindowManager.LayoutParams.class);
-        if (index != -1) {
-            WindowManager.LayoutParams attrs = (WindowManager.LayoutParams) args[index];
-            if (attrs != null) {
-                attrs.packageName = getHostPkg();
+        if (args != null) {
+            String hostPkg = getHostPkg();
+            String appPkg = getAppPkg();
+            for (int i = 0; i < args.length; i++) {
+                Object arg = args[i];
+                if (arg == null) {
+                    continue;
+                }
+                if (arg instanceof WindowManager.LayoutParams) {
+                    WindowManager.LayoutParams attrs = (WindowManager.LayoutParams) arg;
+                    attrs.packageName = hostPkg;
+                } else if (AttributionSourceUtils.isAttributionSource(arg)
+                        || AttributionSourceUtils.isAttributionSourceState(arg)) {
+                    AttributionSourceUtils.rewriteAttributionSource(arg);
+                } else if (arg instanceof String && appPkg != null && appPkg.equals(arg)) {
+                    args[i] = hostPkg;
+                }
             }
         }
         return method.invoke(who, args);

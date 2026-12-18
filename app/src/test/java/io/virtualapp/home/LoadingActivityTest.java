@@ -359,4 +359,43 @@ public class LoadingActivityTest {
             com.lody.virtual.client.ipc.VPackageManager.get().resetSingleton();
         }
     }
+
+    @Test
+    public void backgroundedLoadingActivityBringsSelfToFrontWhenLaunchFails() throws Exception {
+        Intent targetIntent = new Intent(Intent.ACTION_MAIN);
+        targetIntent.setPackage("com.android.chrome");
+
+        Intent launchIntent = new Intent();
+        launchIntent.putExtra("MODEL_ARGUMENT", "com.android.chrome");
+        launchIntent.putExtra("KEY_USER", 0);
+        launchIntent.putExtra("KEY_INTENT", targetIntent);
+
+        try (ActivityController<LoadingActivity> controller =
+                     Robolectric.buildActivity(LoadingActivity.class, launchIntent)) {
+            LoadingActivity activity = controller.create().start().resume().pause().get();
+
+            android.content.pm.ActivityInfo manifestInfo = activity.getPackageManager()
+                    .getActivityInfo(activity.getComponentName(), 0);
+            assertEquals("LoadingActivity must not have FLAG_NO_HISTORY so failures can surface",
+                    0, manifestInfo.flags & android.content.pm.ActivityInfo.FLAG_NO_HISTORY);
+
+            Field cbField = LoadingActivity.class.getDeclaredField("mUiCallback");
+            cbField.setAccessible(true);
+            IUiCallback uiCallback = (IUiCallback) cbField.get(activity);
+            assertNotNull(uiCallback);
+
+            uiCallback.onAppLaunchFailed(
+                    "com.android.chrome",
+                    0,
+                    Diagnostics.STUB_ACTIVITY_FAILED,
+                    "Window session rejected package"
+            );
+            ShadowLooper.idleMainLooper();
+
+            Intent startedForeground = org.robolectric.Shadows.shadowOf(activity).getNextStartedActivity();
+            assertNotNull("Expected backgrounded LoadingActivity to re-launch itself to front", startedForeground);
+            assertEquals(Diagnostics.STUB_ACTIVITY_FAILED, startedForeground.getStringExtra("KEY_ERROR_CODE"));
+            assertTrue(startedForeground.getStringExtra("KEY_ERROR_MESSAGE").contains("Window session rejected package"));
+        }
+    }
 }

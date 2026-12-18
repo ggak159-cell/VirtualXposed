@@ -116,6 +116,8 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
 
     private void prepareVirtualActivityCreate(Activity activity) {
         VirtualCore.get().getComponentDelegate().beforeActivityCreate(activity);
+        com.lody.virtual.client.core.InvocationStubManager.getInstance().checkEnv(
+                com.lody.virtual.client.hook.proxies.window.WindowManagerStub.class);
         if (activity != null && activity.getIntent() != null) {
             try {
                 Bundle senderBundle = activity.getIntent().getBundleExtra("_VA_|_sender_");
@@ -142,16 +144,46 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         if (info != null) {
             if (info.theme != 0) {
                 activity.setTheme(info.theme);
+            } else {
+                activity.setTheme(android.R.style.Theme_DeviceDefault_Light_NoActionBar);
             }
             if (activity.getRequestedOrientation() == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                     && info.screenOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
                 activity.setRequestedOrientation(info.screenOrientation);
             }
+        } else if (activity != null) {
+            activity.setTheme(android.R.style.Theme_DeviceDefault_Light_NoActionBar);
         }
         String pkg = info != null ? info.packageName : VClientImpl.get().getCurrentPackage();
         Diagnostics.recordLaunchStage(pkg, VUserHandle.myUserId(),
                 Diagnostics.LaunchStage.ACTIVITY_CREATED, TAG,
                 activity != null ? activity.getClass().getName() : null);
+    }
+
+    private void reportActivityLifecycleFailure(Activity activity, String stage, Throwable t) {
+        Intent intent = activity != null ? activity.getIntent() : null;
+        String pkg = VClientImpl.get().getCurrentPackage();
+        if (pkg == null && activity != null) {
+            pkg = activity.getPackageName();
+        }
+        int userId = VUserHandle.myUserId();
+        String cls = activity != null ? activity.getClass().getName() : "unknown";
+        Diagnostics.DiagnosticRecord rec = Diagnostics.reportLaunchFailure(
+                intent, pkg, userId, Diagnostics.STUB_ACTIVITY_FAILED, TAG,
+                stage + " failed for " + cls, t);
+        IBinder cbToken;
+        synchronized (this) {
+            cbToken = mPendingUiCallback;
+        }
+        if (cbToken != null) {
+            try {
+                IUiCallback callback = IUiCallback.Stub.asInterface(cbToken);
+                if (callback != null) {
+                    callback.onAppLaunchFailed(pkg, userId, Diagnostics.STUB_ACTIVITY_FAILED, rec.toString());
+                }
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     @Override
@@ -163,9 +195,14 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
             super.callActivityOnCreate(activity, icicle);
             return;
         }
-        prepareVirtualActivityCreate(activity);
-        super.callActivityOnCreate(activity, icicle);
-        VirtualCore.get().getComponentDelegate().afterActivityCreate(activity);
+        try {
+            prepareVirtualActivityCreate(activity);
+            super.callActivityOnCreate(activity, icicle);
+            VirtualCore.get().getComponentDelegate().afterActivityCreate(activity);
+        } catch (Throwable t) {
+            reportActivityLifecycleFailure(activity, "onCreate", t);
+            throw t;
+        }
     }
 
     @Override
@@ -177,9 +214,14 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
             super.callActivityOnCreate(activity, icicle, persistentState);
             return;
         }
-        prepareVirtualActivityCreate(activity);
-        super.callActivityOnCreate(activity, icicle, persistentState);
-        VirtualCore.get().getComponentDelegate().afterActivityCreate(activity);
+        try {
+            prepareVirtualActivityCreate(activity);
+            super.callActivityOnCreate(activity, icicle, persistentState);
+            VirtualCore.get().getComponentDelegate().afterActivityCreate(activity);
+        } catch (Throwable t) {
+            reportActivityLifecycleFailure(activity, "onCreate", t);
+            throw t;
+        }
     }
 
     @Override
@@ -193,10 +235,17 @@ public final class AppInstrumentation extends InstrumentationDelegate implements
         Diagnostics.recordLaunchStage(resumedPkg, userId,
                 Diagnostics.LaunchStage.ACTIVITY_RESUMED, TAG,
                 activity != null ? activity.getClass().getName() : null);
-        VirtualCore.get().getComponentDelegate().beforeActivityResume(activity);
-        VActivityManager.get().onActivityResumed(activity);
-        super.callActivityOnResume(activity);
-        VirtualCore.get().getComponentDelegate().afterActivityResume(activity);
+        try {
+            com.lody.virtual.client.core.InvocationStubManager.getInstance().checkEnv(
+                    com.lody.virtual.client.hook.proxies.window.WindowManagerStub.class);
+            VirtualCore.get().getComponentDelegate().beforeActivityResume(activity);
+            VActivityManager.get().onActivityResumed(activity);
+            super.callActivityOnResume(activity);
+            VirtualCore.get().getComponentDelegate().afterActivityResume(activity);
+        } catch (Throwable t) {
+            reportActivityLifecycleFailure(activity, "onResume", t);
+            throw t;
+        }
         IBinder callbackToken = null;
         Intent intent = activity != null ? activity.getIntent() : null;
         if (intent != null) {

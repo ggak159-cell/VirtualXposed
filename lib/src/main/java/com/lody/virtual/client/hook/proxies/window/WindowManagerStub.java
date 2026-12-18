@@ -6,6 +6,9 @@ import android.os.Build;
 import com.lody.virtual.client.hook.base.BinderInvocationProxy;
 import com.lody.virtual.client.hook.base.Inject;
 import com.lody.virtual.client.hook.base.StaticMethodProxy;
+import com.lody.virtual.client.hook.proxies.window.session.WindowSessionPatch;
+
+import android.os.IInterface;
 
 import mirror.android.view.Display;
 import mirror.android.view.IWindowManager;
@@ -29,6 +32,12 @@ public class WindowManagerStub extends BinderInvocationProxy {
             if (WindowManagerGlobal.sWindowManagerService != null) {
                 WindowManagerGlobal.sWindowManagerService.set(getInvocationStub().getProxyInterface());
             }
+            if (WindowManagerGlobal.sWindowSession != null) {
+                IInterface currentSession = WindowManagerGlobal.sWindowSession.get();
+                if (currentSession != null && !WindowSessionPatch.isWrapped(currentSession)) {
+                    WindowManagerGlobal.sWindowSession.set(WindowSessionPatch.wrap(currentSession));
+                }
+            }
         } else {
             if (Display.sWindowManager != null) {
                 Display.sWindowManager.set(getInvocationStub().getProxyInterface());
@@ -37,6 +46,20 @@ public class WindowManagerStub extends BinderInvocationProxy {
         if (PhoneWindow.TYPE != null) {
             PhoneWindow.sWindowManager.set(getInvocationStub().getProxyInterface());
         }
+    }
+
+    @Override
+    public boolean isEnvBad() {
+        if (super.isEnvBad()) {
+            return true;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && WindowManagerGlobal.sWindowSession != null) {
+            IInterface currentSession = WindowManagerGlobal.sWindowSession.get();
+            if (currentSession != null && !WindowSessionPatch.isWrapped(currentSession)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

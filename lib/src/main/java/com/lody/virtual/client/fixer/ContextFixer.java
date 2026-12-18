@@ -36,6 +36,10 @@ public class ContextFixer {
             return;
         }
         InvocationStubManager.getInstance().checkEnv(GraphicsStatsStub.class);
+        Context original = context;
+        if (Build.VERSION.SDK_INT >= 31) {
+            AttributionSourceUtils.fixContext(original);
+        }
         int deep = 0;
         while (context instanceof ContextWrapper) {
             context = ((ContextWrapper) context).getBaseContext();
@@ -75,16 +79,7 @@ public class ContextFixer {
             ContentResolverJBMR2.mPackageName.set(context.getContentResolver(), hostPkg);
         }
         if (Build.VERSION.SDK_INT >= 31) {
-            try {
-                Object attrSource = Reflect.on(context).get("mAttributionSource");
-                if (attrSource != null) {
-                    Object state = Reflect.on(attrSource).get("mAttributionSourceState");
-                    if (state != null) {
-                        Reflect.on(state).set("packageName", hostPkg);
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
+            AttributionSourceUtils.fixContext(context);
         }
     }
 

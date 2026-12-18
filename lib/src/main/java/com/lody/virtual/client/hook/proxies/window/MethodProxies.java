@@ -77,8 +77,7 @@ class MethodProxies {
         }
 
         private Object proxySession(IInterface session) {
-            WindowSessionPatch windowSessionPatch = new WindowSessionPatch(session);
-            return windowSessionPatch.getInvocationStub().getProxyInterface();
+            return WindowSessionPatch.wrap(session);
         }
     }
 }

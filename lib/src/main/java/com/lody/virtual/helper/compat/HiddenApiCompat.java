@@ -63,13 +63,14 @@ public final class HiddenApiCompat {
                 return true;
             }
 
-            // Tier 2: Native ART hidden API policy disable via xDL (Android 9-16, incl. API 35+)
+            // Tier 2: Native ART hidden API exemption (native-thread JNI + xDL policy symbol)
             if (tryNativePolicyExemption()) {
-                // Now that policy is disabled, populate VMRuntime exemption prefixes too if possible.
-                tryMetaReflectionExemption();
-                sMethodUsed = "native-art-policy";
-                sExempted.set(true);
-                return true;
+                if (verifyHiddenFieldCanary() || !isArtRuntime()) {
+                    sMethodUsed = "native-art-policy";
+                    sLastError = null;
+                    sExempted.set(true);
+                    return true;
+                }
             }
 
             // Tier 3: Safe reflection-verified Unsafe + MethodHandles fallback
@@ -129,7 +130,13 @@ public final class HiddenApiCompat {
 
     private static boolean tryNativePolicyExemption() {
         try {
-            return LsplantNative.exemptHiddenApis();
+            boolean ok = LsplantNative.exemptHiddenApis();
+            if (!ok) {
+                String nativeErr = LsplantNative.getLastError();
+                sLastError = "nativeExemptHiddenApis returned false"
+                        + (nativeErr != null && !nativeErr.isEmpty() ? ": " + nativeErr : "");
+            }
+            return ok;
         } catch (Throwable t) {
             sLastError = "nativeExemptHiddenApis: " + t.getMessage();
             return false;

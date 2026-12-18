@@ -160,6 +160,7 @@ public class VActivityManagerServiceLifecycleTest {
     public void launchCallbackDeliveredExactlyOnceAndGlobalDiagnosticsNeverLeakToPackageQuery() throws Exception {
         AtomicInteger openedCount = new AtomicInteger(0);
         AtomicInteger failedCount = new AtomicInteger(0);
+        final String[] callbackDetail = new String[1];
         IUiCallback.Stub cb = new IUiCallback.Stub() {
             @Override
             public void onAppOpened(String packageName, int userId) throws RemoteException {
@@ -168,6 +169,7 @@ public class VActivityManagerServiceLifecycleTest {
 
             @Override
             public void onAppLaunchFailed(String packageName, int userId, String errorCode, String detail) throws RemoteException {
+                callbackDetail[0] = detail;
                 failedCount.incrementAndGet();
             }
         };
@@ -191,15 +193,22 @@ public class VActivityManagerServiceLifecycleTest {
         assertEquals(Diagnostics.XPOSED_FRAMEWORK_INITIALIZATION_FAILED,
                 globalDiag.getString(Diagnostics.EXTRA_ERROR_CODE));
 
-        // First terminal failure consumes callback once
+        Diagnostics.beginLaunchTimeline("com.sosauce.cutecalc", 0, "Test", "prepareStartActivity");
+        Diagnostics.recordLaunchStage("com.sosauce.cutecalc", 0, Diagnostics.LaunchStage.PROCESS_START, "Test", "vpid=0");
+
+        // First terminal failure consumes callback once and includes server timeline
         ams.reportLaunchDiagnostic("com.sosauce.cutecalc", 0, Diagnostics.VIRTUAL_PROCESS_START_FAILED, "Start aborted");
         ams.reportLaunchDiagnostic("com.sosauce.cutecalc", 0, Diagnostics.STUB_ACTIVITY_FAILED, "Duplicate fail");
 
         assertEquals(1, failedCount.get());
         assertEquals(0, openedCount.get());
+        assertNotNull(callbackDetail[0]);
+        assertTrue("Expected server timeline inside callback detail: " + callbackDetail[0],
+                callbackDetail[0].contains("PROCESS_START") && callbackDetail[0].contains("LAUNCH_FAILED"));
 
         Bundle pkgDiag = ams.getLastLaunchDiagnostic("com.sosauce.cutecalc", 0);
         assertNotNull(pkgDiag);
         assertEquals("com.sosauce.cutecalc", pkgDiag.getString(Diagnostics.EXTRA_PACKAGE_NAME));
+        assertNotNull(pkgDiag.getString(Diagnostics.EXTRA_TIMELINE));
     }
 }

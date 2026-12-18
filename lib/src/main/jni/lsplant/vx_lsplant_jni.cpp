@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "include/lsplant.hpp"
@@ -30,6 +31,7 @@
 namespace {
 
 std::mutex g_init_mutex;
+std::atomic<JavaVM *> g_jvm{nullptr};
 std::atomic<bool> g_init_attempted{false};
 std::atomic<bool> g_init_succeeded{false};
 std::string g_last_error;
@@ -112,11 +114,7 @@ const char *GetCompileTimeAbi() {
 #endif
 }
 
-bool TryDisableHiddenApiEnforcement(void *art_handle) {
-    int sdk_int = QueryDeviceApiLevel();
-    if (sdk_int > 0 && sdk_int < 28) {
-        return true;
-    }
+bool TryDisablePolicySymbol(void *art_handle, int sdk_int) {
     if (!art_handle) {
         return false;
     }
@@ -144,8 +142,136 @@ bool TryDisableHiddenApiEnforcement(void *art_handle) {
         return false;
     }
     set_policy(*runtime_instance_ptr, 0 /* EnforcementPolicy::kDisabled */);
-    VX_LOGI("Disabled ART hidden API enforcement natively on API %d", sdk_int);
+    VX_LOGI("Disabled ART hidden API enforcement via symbol on API %d", sdk_int);
     return true;
+}
+
+bool ExemptHiddenApisViaNativeThread(JavaVM *jvm, std::string &err_out) {
+    if (!jvm) {
+        err_out = "JavaVM is null";
+        return false;
+    }
+    bool thread_ok = false;
+    std::string thread_err;
+    std::thread worker([jvm, &thread_ok, &thread_err]() {
+        JNIEnv *t_env = nullptr;
+        JavaVMAttachArgs attach_args{JNI_VERSION_1_6, "vx-hidden-api", nullptr};
+        if (jvm->AttachCurrentThread(&t_env, &attach_args) != JNI_OK || !t_env) {
+            thread_err = "AttachCurrentThread failed";
+            return;
+        }
+        auto clear_exception = [t_env](std::string &out_msg, const char *stage) -> bool {
+            if (!t_env->ExceptionCheck()) {
+                return false;
+            }
+            jthrowable exc = t_env->ExceptionOccurred();
+            t_env->ExceptionClear();
+            out_msg = stage;
+            if (exc) {
+                jclass exc_cls = t_env->GetObjectClass(exc);
+                jmethodID to_str = exc_cls
+                    ? t_env->GetMethodID(exc_cls, "toString", "()Ljava/lang/String;")
+                    : nullptr;
+                if (to_str) {
+                    auto msg_str = static_cast<jstring>(t_env->CallObjectMethod(exc, to_str));
+                    if (t_env->ExceptionCheck()) {
+                        t_env->ExceptionClear();
+                    } else if (msg_str) {
+                        const char *utf = t_env->GetStringUTFChars(msg_str, nullptr);
+                        if (utf) {
+                            out_msg += ": ";
+                            out_msg += utf;
+                            t_env->ReleaseStringUTFChars(msg_str, utf);
+                        }
+                        t_env->DeleteLocalRef(msg_str);
+                    }
+                }
+                if (exc_cls) {
+                    t_env->DeleteLocalRef(exc_cls);
+                }
+                t_env->DeleteLocalRef(exc);
+            }
+            return true;
+        };
+
+        jclass vm_runtime_cls = t_env->FindClass("dalvik/system/VMRuntime");
+        if (!clear_exception(thread_err, "FindClass(VMRuntime)") && vm_runtime_cls) {
+            jmethodID get_runtime = t_env->GetStaticMethodID(
+                vm_runtime_cls, "getRuntime", "()Ldalvik/system/VMRuntime;");
+            if (!clear_exception(thread_err, "GetStaticMethodID(getRuntime)") && get_runtime) {
+                jobject runtime_obj = t_env->CallStaticObjectMethod(vm_runtime_cls, get_runtime);
+                if (!clear_exception(thread_err, "CallStaticObjectMethod(getRuntime)") && runtime_obj) {
+                    jmethodID set_exemptions = t_env->GetMethodID(
+                        vm_runtime_cls, "setHiddenApiExemptions", "([Ljava/lang/String;)V");
+                    if (!clear_exception(thread_err, "GetMethodID(setHiddenApiExemptions)") &&
+                        set_exemptions) {
+                        jclass str_cls = t_env->FindClass("java/lang/String");
+                        if (!clear_exception(thread_err, "FindClass(String)") && str_cls) {
+                            jstring prefix = t_env->NewStringUTF("L");
+                            if (!clear_exception(thread_err, "NewStringUTF") && prefix) {
+                                jobjectArray arr = t_env->NewObjectArray(1, str_cls, prefix);
+                                if (!clear_exception(thread_err, "NewObjectArray") && arr) {
+                                    t_env->CallVoidMethod(runtime_obj, set_exemptions, arr);
+                                    if (!clear_exception(thread_err, "CallVoidMethod(setHiddenApiExemptions)")) {
+                                        thread_ok = true;
+                                    }
+                                    t_env->DeleteLocalRef(arr);
+                                }
+                                t_env->DeleteLocalRef(prefix);
+                            }
+                            t_env->DeleteLocalRef(str_cls);
+                        }
+                    } else if (thread_err.empty()) {
+                        thread_err = "GetMethodID(setHiddenApiExemptions) returned null";
+                    }
+                    t_env->DeleteLocalRef(runtime_obj);
+                } else if (thread_err.empty()) {
+                    thread_err = "VMRuntime.getRuntime() returned null";
+                }
+            } else if (thread_err.empty()) {
+                thread_err = "GetStaticMethodID(getRuntime) returned null";
+            }
+            t_env->DeleteLocalRef(vm_runtime_cls);
+        } else if (thread_err.empty()) {
+            thread_err = "FindClass(VMRuntime) returned null";
+        }
+        jvm->DetachCurrentThread();
+    });
+    worker.join();
+    if (!thread_ok) {
+        err_out = thread_err.empty() ? "Unknown native-thread exemption failure" : thread_err;
+    }
+    return thread_ok;
+}
+
+bool TryDisableHiddenApiEnforcement(void *art_handle, JNIEnv *env) {
+    int sdk_int = QueryDeviceApiLevel();
+    if (sdk_int > 0 && sdk_int < 28) {
+        return true;
+    }
+    JavaVM *jvm = g_jvm.load(std::memory_order_acquire);
+    if (!jvm && env) {
+        if (env->GetJavaVM(&jvm) == JNI_OK && jvm) {
+            g_jvm.store(jvm, std::memory_order_release);
+        }
+    }
+
+    // Native-thread JNI call to VMRuntime.setHiddenApiExemptions(["L"]):
+    // Works reliably across Android 9-16 (API 28-36) regardless of targetSdk or inlined ART symbols.
+    std::string thread_err;
+    bool native_thread_ok = ExemptHiddenApisViaNativeThread(jvm, thread_err);
+    // Also attempt direct ART Runtime policy symbol disable when exported (Android 9-14).
+    bool policy_sym_ok = TryDisablePolicySymbol(art_handle, sdk_int);
+    if (native_thread_ok || policy_sym_ok) {
+        VX_LOGI("Applied native hidden API exemption on API %d (nativeThread=%d, policySymbol=%d)",
+                sdk_int, native_thread_ok ? 1 : 0, policy_sym_ok ? 1 : 0);
+        return true;
+    }
+    if (!thread_err.empty()) {
+        g_last_error = "Hidden API exemption failed on API " + std::to_string(sdk_int) + ": " + thread_err;
+        VX_LOGW("%s", g_last_error.c_str());
+    }
+    return false;
 }
 
 bool InitializeLsplantLocked(JNIEnv *env, int expected_sdk_int) {
@@ -181,7 +307,7 @@ bool InitializeLsplantLocked(JNIEnv *env, int expected_sdk_int) {
         return false;
     }
 
-    TryDisableHiddenApiEnforcement(art.get());
+    TryDisableHiddenApiEnforcement(art.get(), env);
 
     lsplant::InitInfo init_info{
         .inline_hooker = InlineHooker,
@@ -263,14 +389,15 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void * /*reserved*/) {
     if (!vm || vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK || !env) {
         return JNI_ERR;
     }
+    g_jvm.store(vm, std::memory_order_release);
     return JNI_VERSION_1_6;
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_lody_virtual_sandxposed_backend_LsplantNative_nativeExemptHiddenApis(JNIEnv *, jclass) {
+Java_com_lody_virtual_sandxposed_backend_LsplantNative_nativeExemptHiddenApis(JNIEnv *env, jclass) {
     std::lock_guard<std::mutex> lock(g_init_mutex);
     std::unique_ptr<void, decltype(&xdl_close)> art{xdl_open("libart.so", XDL_DEFAULT), xdl_close};
-    return TryDisableHiddenApiEnforcement(art.get()) ? JNI_TRUE : JNI_FALSE;
+    return TryDisableHiddenApiEnforcement(art.get(), env) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL

@@ -74,6 +74,15 @@ public class ComponentUtils {
         if (processName == null) {
             processName = componentInfo.packageName;
             componentInfo.processName = processName;
+        } else if (componentInfo instanceof android.content.pm.ServiceInfo) {
+            if (processName.contains("sandboxed")
+                    || processName.contains("isolated")
+                    || processName.contains("helper")
+                    || processName.contains("gpu")
+                    || processName.contains("utility")
+                    || processName.contains("renderer")) {
+                processName = componentInfo.packageName;
+            }
         }
         return processName;
     }

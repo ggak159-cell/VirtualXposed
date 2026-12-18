@@ -32,6 +32,7 @@ import android.util.Log;
 import android.util.TypedValue;
 
 import com.android.dx.Local;
+import com.lody.virtual.GmsSupport;
 import com.lody.virtual.client.VClientImpl;
 import com.lody.virtual.client.badger.BadgerManager;
 import com.lody.virtual.client.core.VirtualCore;
@@ -923,6 +924,18 @@ public class MethodProxies {
                 return method.invoke(who, args);
             }
             ServiceInfo serviceInfo = VirtualCore.get().resolveServiceInfo(service, userId);
+            if (serviceInfo == null && service != null && service.getComponent() != null) {
+                String pkg = service.getComponent().getPackageName();
+                if (GmsSupport.isGmsPackage(pkg)) {
+                    try {
+                        if (!VirtualCore.get().isAppInstalledAsUser(userId, pkg)) {
+                            GmsSupport.installGoogleService(userId);
+                            serviceInfo = VirtualCore.get().resolveServiceInfo(service, userId);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
             if (serviceInfo != null) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     service.setComponent(new ComponentName(serviceInfo.packageName, serviceInfo.name));
@@ -930,6 +943,13 @@ public class MethodProxies {
                 conn = ServiceConnectionDelegate.getDelegate(conn);
                 return VActivityManager.get().bindService(caller.asBinder(), token, service, resolvedType,
                         conn, flags, userId);
+            }
+            if (service != null && service.getComponent() != null && GmsSupport.isGmsPackage(service.getComponent().getPackageName())) {
+                try {
+                    return method.invoke(who, args);
+                } catch (Throwable t) {
+                    return 0;
+                }
             }
             return method.invoke(who, args);
         }
@@ -969,8 +989,27 @@ public class MethodProxies {
             }
             service.setDataAndType(service.getData(), resolvedType);
             ServiceInfo serviceInfo = VirtualCore.get().resolveServiceInfo(service, VUserHandle.myUserId());
+            if (serviceInfo == null && service != null && service.getComponent() != null) {
+                String pkg = service.getComponent().getPackageName();
+                if (GmsSupport.isGmsPackage(pkg)) {
+                    try {
+                        if (!VirtualCore.get().isAppInstalledAsUser(userId, pkg)) {
+                            GmsSupport.installGoogleService(userId);
+                            serviceInfo = VirtualCore.get().resolveServiceInfo(service, userId);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
             if (serviceInfo != null) {
                 return VActivityManager.get().startService(appThread, service, resolvedType, userId);
+            }
+            if (service != null && service.getComponent() != null && GmsSupport.isGmsPackage(service.getComponent().getPackageName())) {
+                try {
+                    return method.invoke(who, args);
+                } catch (Throwable t) {
+                    return null;
+                }
             }
             return method.invoke(who, args);
         }
