@@ -19,6 +19,16 @@
     <string name="about">About</string>
     <string name="clone_apps">Clone Apps</string>
     <string name="external_storage">External Storage</string>
+    <string name="internal_shared_storage">Internal Shared Storage</string>
+    <string name="no_apk_found">No APK files found</string>
+    <string name="browse_folder">Browse Folder</string>
+    <string name="refresh">Refresh</string>
+    <string name="folder_label">Folder: %s</string>
+    <string name="default_storage_locations">Default Locations</string>
+    <string name="permission_storage_restricted">Storage access is restricted on Android 13+. Use \'Browse Folder\' to select your APK directory.</string>
+    <string name="permission_revoked">Storage permission was revoked. Please select a folder using \'Browse Folder\'.</string>
+    <string name="corrupted_apk_toast">Cannot install corrupted APK: %s</string>
+    <string name="corrupted_apk_badge">(Corrupted)</string>
     <string name="install_d">Install (%d)</string>
     <string name="install_too_much_once_time">No more then 9 apps can be chosen at a time!</string>
 

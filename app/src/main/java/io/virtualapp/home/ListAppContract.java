@@ -1,5 +1,6 @@
 package io.virtualapp.home;
 
+import android.net.Uri;
 import java.util.List;
 
 import io.virtualapp.abs.BasePresenter;
@@ -16,9 +17,15 @@ import io.virtualapp.home.models.AppInfo;
         void startLoading();
 
         void loadFinish(List<AppInfo> infoList);
+
+        default void showStorageError(String message) {}
+
+        default void updateSelectedDirectory(String directoryName) {}
     }
 
     interface ListAppPresenter extends BasePresenter {
+        default void reload() {}
 
+        default void scanCustomUri(Uri treeUri, String displayName) {}
     }
 }

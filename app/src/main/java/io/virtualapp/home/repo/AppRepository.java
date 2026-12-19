@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.net.Uri;
 import android.os.Environment;
 
 import com.lody.virtual.GmsSupport;
@@ -34,6 +35,7 @@ import io.virtualapp.home.models.AppInfo;
 import io.virtualapp.home.models.AppInfoLite;
 import io.virtualapp.home.models.MultiplePackageAppData;
 import io.virtualapp.home.models.PackageAppData;
+import io.virtualapp.home.storage.StorageScanManager;
 
 /**
  * @author Lody
@@ -235,7 +237,11 @@ public class AppRepository implements AppDataSource {
 
     @Override
     public Promise<List<AppInfo>, Throwable, Void> getStorageApps(Context context, File rootDir) {
-        return VUiKit.defer().when(() -> convertPackageInfoToAppData(context, findAndParseAPKs(context, rootDir, SCAN_PATH_LIST), false, false));
+        return getStorageApps(context, rootDir, StorageScanManager.getCustomDirectoryUri(context));
+    }
+
+    public Promise<List<AppInfo>, Throwable, Void> getStorageApps(Context context, File rootDir, Uri customTreeUri) {
+        return VUiKit.defer().when(() -> StorageScanManager.scanStorage(context, rootDir, customTreeUri, StorageScanManager.DEFAULT_MAX_DEPTH));
     }
 
     private List<PackageInfo> findAndParseAPKs(Context context, File rootDir, List<String> paths) {
@@ -414,7 +420,14 @@ public class AppRepository implements AppDataSource {
         if (info.fastOpen) {
             flags |= InstallStrategy.DEPEND_SYSTEM_IF_EXIST;
         }
-        return VirtualCore.get().installPackage(info.path, flags);
+        String installPath = info.path;
+        if (installPath != null && (installPath.startsWith("content://") || installPath.startsWith("file://"))) {
+            File staged = StorageScanManager.stageContentUri(mContext, Uri.parse(installPath), info.packageName);
+            if (staged != null && staged.exists()) {
+                installPath = staged.getAbsolutePath();
+            }
+        }
+        return VirtualCore.get().installPackage(installPath, flags);
     }
 
     @Override

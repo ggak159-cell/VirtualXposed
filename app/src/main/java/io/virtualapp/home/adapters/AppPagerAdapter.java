@@ -25,61 +25,18 @@ import io.virtualapp.home.ListAppFragment;
  * @author Lody
  */
 public class AppPagerAdapter extends FragmentPagerAdapter {
-    private List<String> titles = new ArrayList<>();
-    private List<File> dirs = new ArrayList<>();
+    private final List<String> titles = new ArrayList<>();
+    private final List<File> dirs = new ArrayList<>();
 
     public AppPagerAdapter(FragmentManager fm) {
         super(fm);
         Context ctx = VApp.getApp();
-        titles.add(ctx.getResources().getString(R.string.clone_apps));
+        String cloneApps = (ctx != null) ? ctx.getString(R.string.clone_apps) : "Clone Apps";
+        String storage = (ctx != null) ? ctx.getString(R.string.internal_shared_storage) : "Internal Shared Storage";
+        titles.add(cloneApps);
         dirs.add(null);
-        Set<String> addedPaths = new HashSet<>();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            StorageManager storage = (StorageManager) ctx.getSystemService(Context.STORAGE_SERVICE);
-            if (storage != null) {
-                List<StorageVolume> volumes = storage.getStorageVolumes();
-                if (volumes != null) {
-                    for (StorageVolume volume : volumes) {
-                        File dir = null;
-                        String label = null;
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            dir = volume.getDirectory();
-                            label = volume.getDescription(ctx);
-                        } else {
-                            try {
-                                dir = Reflect.on(volume).call("getPathFile").get();
-                            } catch (Throwable ignored) {
-                                if (volume.isPrimary()) {
-                                    dir = Environment.getExternalStorageDirectory();
-                                }
-                            }
-                            try {
-                                label = Reflect.on(volume).call("getUserLabel").get();
-                            } catch (Throwable ignored) {
-                                label = volume.getDescription(ctx);
-                            }
-                        }
-                        if (label == null || label.isEmpty()) {
-                            label = ctx.getResources().getString(R.string.external_storage);
-                        }
-                        if (dir != null && dir.isDirectory() && dir.listFiles() != null) {
-                            String path = dir.getAbsolutePath();
-                            if (addedPaths.add(path)) {
-                                titles.add(label);
-                                dirs.add(dir);
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            // Fallback: only support the default storage sources
-            File storageDir = Environment.getExternalStorageDirectory();
-            if (storageDir != null && storageDir.isDirectory() && storageDir.listFiles() != null) {
-                titles.add(ctx.getResources().getString(R.string.external_storage));
-                dirs.add(storageDir);
-            }
-        }
+        titles.add(storage);
+        dirs.add(new File("/storage/emulated/0"));
     }
 
     @Override

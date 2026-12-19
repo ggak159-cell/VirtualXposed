@@ -1,43 +1,138 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:orientation="vertical">
 
-
-    <io.virtualapp.widgets.DragSelectRecyclerView
-        android:id="@+id/select_app_recycler_view"
+    <LinearLayout
+        android:id="@+id/storage_header_layout"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:scrollbars="vertical"
-        app:dsrv_autoScrollEnabled="false" />
-
-    <TextView
-        android:id="@+id/select_app_empty_text"
-        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="center"
-        android:text="@string/no_apps_found"
-        android:textColor="#888888"
-        android:textSize="16sp"
-        android:visibility="gone" />
+        android:background="#222222"
+        android:orientation="vertical"
+        android:paddingBottom="8dp"
+        android:paddingLeft="12dp"
+        android:paddingRight="12dp"
+        android:paddingTop="8dp"
+        android:visibility="gone">
 
-    <ProgressBar
-        android:id="@+id/select_app_progress_bar"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-    <Button
-        android:id="@+id/select_app_install_btn"
+            <TextView
+                android:id="@+id/storage_selected_directory_text"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="middle"
+                android:singleLine="true"
+                android:text="@string/default_storage_locations"
+                android:textColor="#cccccc"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/storage_browse_btn"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/sel_clone_app_btn"
+                android:minHeight="36dp"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:text="@string/browse_folder"
+                android:textColor="#ffffff"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/storage_refresh_btn"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/sel_clone_app_btn"
+                android:minHeight="36dp"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:text="@string/refresh"
+                android:textColor="#ffffff"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/storage_warning_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="#FFA726"
+            android:textSize="12sp"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="50dp"
-        android:layout_gravity="bottom|center"
-        android:layout_margin="15dp"
-        android:background="@drawable/sel_clone_app_btn"
-        android:enabled="false"
-        android:text="@string/install_zero"
-        android:textSize="17sp"
-        tools:ignore="HardcodedText" />
-</FrameLayout>
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <io.virtualapp.widgets.DragSelectRecyclerView
+            android:id="@+id/select_app_recycler_view"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scrollbars="vertical"
+            app:dsrv_autoScrollEnabled="false" />
+
+        <LinearLayout
+            android:id="@+id/select_app_empty_container"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="16dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/select_app_empty_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="@string/no_apps_found"
+                android:textColor="#888888"
+                android:textSize="16sp" />
+
+            <Button
+                android:id="@+id/select_app_empty_browse_btn"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/sel_clone_app_btn"
+                android:paddingLeft="16dp"
+                android:paddingRight="16dp"
+                android:text="@string/browse_folder"
+                android:textColor="#ffffff"
+                android:textSize="13sp"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <ProgressBar
+            android:id="@+id/select_app_progress_bar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center" />
+
+        <Button
+            android:id="@+id/select_app_install_btn"
+            android:layout_width="match_parent"
+            android:layout_height="50dp"
+            android:layout_gravity="bottom|center"
+            android:layout_margin="15dp"
+            android:background="@drawable/sel_clone_app_btn"
+            android:enabled="false"
+            android:text="@string/install_zero"
+            android:textSize="17sp"
+            tools:ignore="HardcodedText" />
+    </FrameLayout>
+</LinearLayout>

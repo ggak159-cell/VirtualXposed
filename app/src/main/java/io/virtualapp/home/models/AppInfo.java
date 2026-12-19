@@ -16,4 +16,12 @@ public class AppInfo {
     public CharSequence name;
     public int cloneCount;
     public VPackage.XposedModule xposedModule;
+
+    public String versionName;
+    public int versionCode;
+    public boolean isCorrupted;
+    public boolean isSplit;
+    public String errorReason;
+    public String stagedPath;
+    public String uri;
 }

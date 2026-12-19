@@ -14,7 +14,8 @@
             android:id="@+id/clone_app_tab_layout"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            app:tabMode="scrollable" />
+            app:tabMode="fixed"
+            app:tabGravity="fill" />
 
     </androidx.appcompat.widget.Toolbar>
 

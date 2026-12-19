@@ -68,13 +68,21 @@ public class CloneAppListAdapter extends DragSelectRecyclerViewAdapter<CloneAppL
         super.onBindViewHolder(holder, position);
         AppInfo info = mAppList.get(position);
         holder.iconView.setImageDrawable(info.icon);
-        holder.nameView.setText(info.name);
-        if (isIndexSelected(position)) {
-            holder.iconView.setAlpha(1f);
-            holder.appCheckView.setImageResource(R.drawable.ic_check);
+        if (info.isCorrupted) {
+            String badge = holder.itemView.getContext().getString(R.string.corrupted_apk_badge);
+            holder.nameView.setText(info.name != null ? info.name + " " + badge : badge);
+            holder.iconView.setAlpha(0.35f);
+            holder.appCheckView.setVisibility(View.GONE);
         } else {
-            holder.iconView.setAlpha(0.65f);
-            holder.appCheckView.setImageResource(R.drawable.ic_no_check);
+            holder.appCheckView.setVisibility(View.VISIBLE);
+            holder.nameView.setText(info.name);
+            if (isIndexSelected(position)) {
+                holder.iconView.setAlpha(1f);
+                holder.appCheckView.setImageResource(R.drawable.ic_check);
+            } else {
+                holder.iconView.setAlpha(0.65f);
+                holder.appCheckView.setImageResource(R.drawable.ic_no_check);
+            }
         }
         if (info.cloneCount > 0) {
             holder.labelView.setVisibility(View.VISIBLE);
@@ -94,8 +102,15 @@ public class CloneAppListAdapter extends DragSelectRecyclerViewAdapter<CloneAppL
     }
 
     @Override
-    protected boolean isIndexSelectable(int index) {
-        return mItemEventListener.isSelectable(index);
+    public boolean isIndexSelectable(int index) {
+        if (mAppList == null || index < 0 || index >= mAppList.size()) {
+            return false;
+        }
+        AppInfo item = mAppList.get(index);
+        if (item != null && item.isCorrupted) {
+            return false;
+        }
+        return mItemEventListener == null || mItemEventListener.isSelectable(index);
     }
 
     @Override
@@ -112,6 +127,9 @@ public class CloneAppListAdapter extends DragSelectRecyclerViewAdapter<CloneAppL
     }
 
     public AppInfo getItem(int index) {
+        if (mAppList == null || index < 0 || index >= mAppList.size()) {
+            return null;
+        }
         return mAppList.get(index);
     }
 
