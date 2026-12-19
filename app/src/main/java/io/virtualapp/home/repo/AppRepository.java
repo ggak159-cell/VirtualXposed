@@ -244,6 +244,10 @@ public class AppRepository implements AppDataSource {
         return VUiKit.defer().when(() -> StorageScanManager.scanStorage(context, rootDir, customTreeUri, StorageScanManager.DEFAULT_MAX_DEPTH));
     }
 
+    public Promise<StorageScanManager.ScanResult, Throwable, Void> getStorageScanResult(Context context, File rootDir, Uri customTreeUri) {
+        return VUiKit.defer().when(() -> StorageScanManager.scanPrimaryStorage(context, rootDir, customTreeUri, StorageScanManager.DEFAULT_MAX_DEPTH));
+    }
+
     private List<PackageInfo> findAndParseAPKs(Context context, File rootDir, List<String> paths) {
         List<PackageInfo> packageList = new ArrayList<>();
         if (rootDir == null) {

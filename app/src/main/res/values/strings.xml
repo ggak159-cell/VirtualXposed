@@ -23,8 +23,17 @@
     <string name="no_apk_found">No APK files found</string>
     <string name="browse_folder">Browse Folder</string>
     <string name="refresh">Refresh</string>
+    <string name="use_default_storage">Default</string>
     <string name="folder_label">Folder: %s</string>
     <string name="default_storage_locations">Default Locations</string>
+    <string name="storage_permission_required_title">Storage permission required</string>
+    <string name="storage_permission_required_desc">Allow access to all files to automatically discover APK files in your internal shared storage.</string>
+    <string name="storage_permission_legacy_desc">Allow storage access to automatically discover APK files in your internal shared storage.</string>
+    <string name="grant_storage_access">Grant Storage Access</string>
+    <string name="permission_storage_denied">Storage access was not granted. Tap Grant Storage Access or use Browse Folder.</string>
+    <string name="storage_settings_unavailable">Unable to open All files access settings on this device. Use Browse Folder to select a directory.</string>
+    <string name="permission_android10_scoped_hint">Scoped storage is active on Android 10. Use Browse Folder to select your APK directory.</string>
+    <string name="storage_partial_scan_warning">Some primary storage folders were unreadable (%d skipped).</string>
     <string name="permission_storage_restricted">Storage access is restricted on Android 13+. Use \'Browse Folder\' to select your APK directory.</string>
     <string name="permission_revoked">Storage permission was revoked. Please select a folder using \'Browse Folder\'.</string>
     <string name="corrupted_apk_toast">Cannot install corrupted APK: %s</string>

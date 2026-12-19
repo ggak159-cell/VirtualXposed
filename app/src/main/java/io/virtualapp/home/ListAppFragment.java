@@ -2,8 +2,10 @@ package io.virtualapp.home;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.OrientationHelper;
 import androidx.recyclerview.widget.StaggeredGridLayoutManager;
@@ -28,6 +30,7 @@ import io.virtualapp.home.adapters.CloneAppListAdapter;
 import io.virtualapp.home.adapters.decorations.ItemOffsetDecoration;
 import io.virtualapp.home.models.AppInfo;
 import io.virtualapp.home.models.AppInfoLite;
+import io.virtualapp.home.storage.StoragePermissionManager;
 import io.virtualapp.home.storage.StorageScanManager;
 import io.virtualapp.widgets.DragSelectRecyclerView;
 
@@ -48,9 +51,21 @@ public class ListAppFragment extends VFragment<ListAppContract.ListAppPresenter>
 
     private View mStorageHeaderLayout;
     private TextView mSelectedDirText;
+    private Button mUseDefaultButton;
     private Button mBrowseButton;
     private Button mRefreshButton;
     private TextView mWarningText;
+
+    private View mPermissionContainer;
+    private TextView mPermissionTitleText;
+    private TextView mPermissionDescText;
+    private Button mGrantPermissionButton;
+    private Button mPermissionBrowseButton;
+
+    private boolean mPermissionRequired = false;
+    private boolean mLastKnownPrimaryPermissionGranted = false;
+    private boolean mWaitingForSettingsResult = false;
+    private boolean mRuntimePermissionDeniedOnce = false;
 
     public static ListAppFragment newInstance(File selectFrom) {
         Bundle args = new Bundle();
@@ -103,12 +118,20 @@ public class ListAppFragment extends VFragment<ListAppContract.ListAppPresenter>
 
         mStorageHeaderLayout = view.findViewById(R.id.storage_header_layout);
         mSelectedDirText = (TextView) view.findViewById(R.id.storage_selected_directory_text);
+        mUseDefaultButton = (Button) view.findViewById(R.id.storage_use_default_btn);
         mBrowseButton = (Button) view.findViewById(R.id.storage_browse_btn);
         mRefreshButton = (Button) view.findViewById(R.id.storage_refresh_btn);
         mWarningText = (TextView) view.findViewById(R.id.storage_warning_text);
 
+        mPermissionContainer = view.findViewById(R.id.storage_permission_container);
+        mPermissionTitleText = (TextView) view.findViewById(R.id.storage_permission_title);
+        mPermissionDescText = (TextView) view.findViewById(R.id.storage_permission_desc);
+        mGrantPermissionButton = (Button) view.findViewById(R.id.storage_grant_permission_btn);
+        mPermissionBrowseButton = (Button) view.findViewById(R.id.storage_permission_browse_btn);
+
         boolean isStorage = isStorageTab();
         if (isStorage) {
+            mLastKnownPrimaryPermissionGranted = StoragePermissionManager.hasPrimaryStoragePermission(getContext());
             if (mStorageHeaderLayout != null) {
                 mStorageHeaderLayout.setVisibility(View.VISIBLE);
             }
@@ -129,11 +152,31 @@ public class ListAppFragment extends VFragment<ListAppContract.ListAppPresenter>
                     }
                 });
             }
+            if (mUseDefaultButton != null) {
+                mUseDefaultButton.setOnClickListener(v -> {
+                    if (mPresenter != null) {
+                        mPresenter.clearCustomDirectory();
+                    }
+                });
+            }
+            if (mGrantPermissionButton != null) {
+                mGrantPermissionButton.setOnClickListener(v -> handleGrantStoragePermissionClick());
+            }
+            if (mPermissionBrowseButton != null) {
+                mPermissionBrowseButton.setOnClickListener(v -> openFolderPicker());
+            }
             String currentName = StorageScanManager.getCustomDirectoryName(getContext());
-            updateSelectedDirectory(currentName != null && !currentName.isEmpty() ? currentName : getString(R.string.default_storage_locations));
+            Uri currentUri = StorageScanManager.getCustomDirectoryUri(getContext());
+            updateSelectedDirectory(currentUri != null && currentName != null && !currentName.isEmpty()
+                    ? currentName
+                    : getString(R.string.default_storage_locations));
+            updateUseDefaultVisible(currentUri != null);
         } else {
             if (mStorageHeaderLayout != null) {
                 mStorageHeaderLayout.setVisibility(View.GONE);
+            }
+            if (mPermissionContainer != null) {
+                mPermissionContainer.setVisibility(View.GONE);
             }
             if (mEmptyView != null) {
                 mEmptyView.setText(R.string.no_apps_found);
@@ -207,6 +250,122 @@ public class ListAppFragment extends VFragment<ListAppContract.ListAppPresenter>
         }
     }
 
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (!isStorageTab() || mPresenter == null || getContext() == null) {
+            return;
+        }
+        boolean nowGranted = StoragePermissionManager.hasPrimaryStoragePermission(getContext());
+        boolean hasCustomFolder = StorageScanManager.getCustomDirectoryUri(getContext()) != null;
+
+        if (mWaitingForSettingsResult) {
+            mWaitingForSettingsResult = false;
+            mLastKnownPrimaryPermissionGranted = nowGranted;
+            if (nowGranted) {
+                hidePermissionRequired();
+                showStorageError(null);
+                mPresenter.reload();
+            } else if (!hasCustomFolder) {
+                showPermissionRequired(StoragePermissionManager.getPermissionStatus(getContext()));
+                showStorageError(getString(R.string.permission_storage_denied));
+            }
+            return;
+        }
+
+        if (nowGranted != mLastKnownPrimaryPermissionGranted) {
+            mLastKnownPrimaryPermissionGranted = nowGranted;
+            if (nowGranted) {
+                hidePermissionRequired();
+                showStorageError(null);
+                mPresenter.reload();
+            } else if (!hasCustomFolder) {
+                if (mAdapter != null) {
+                    mAdapter.setList(new ArrayList<>());
+                }
+                showPermissionRequired(StoragePermissionManager.getPermissionStatus(getContext()));
+                showStorageError(getString(R.string.permission_revoked));
+            }
+        }
+    }
+
+    private void handleGrantStoragePermissionClick() {
+        if (getContext() == null) {
+            return;
+        }
+        StoragePermissionManager.PermissionStatus status = StoragePermissionManager.getPermissionStatus(getContext());
+        if (status == StoragePermissionManager.PermissionStatus.GRANTED) {
+            mLastKnownPrimaryPermissionGranted = true;
+            hidePermissionRequired();
+            showStorageError(null);
+            if (mPresenter != null) {
+                mPresenter.reload();
+            }
+            return;
+        }
+
+        if (StoragePermissionManager.requiresManageExternalStorage()) {
+            mWaitingForSettingsResult = true;
+            StoragePermissionManager.SettingsLaunchResult result =
+                    StoragePermissionManager.openAllFilesAccessSettings(getActivity() != null ? getActivity() : getContext());
+            if (result == StoragePermissionManager.SettingsLaunchResult.FAILED) {
+                mWaitingForSettingsResult = false;
+                showStorageError(getString(R.string.storage_settings_unavailable));
+            }
+            return;
+        }
+
+        if (status == StoragePermissionManager.PermissionStatus.RESTRICTED_SCOPED_ANDROID_10) {
+            showStorageError(getString(R.string.permission_android10_scoped_hint));
+            openFolderPicker();
+            return;
+        }
+
+        Activity activity = getActivity();
+        if (mRuntimePermissionDeniedOnce && activity != null
+                && !StoragePermissionManager.shouldShowLegacyRationale(activity)) {
+            mWaitingForSettingsResult = true;
+            if (!StoragePermissionManager.openAppDetailsSettings(activity)) {
+                mWaitingForSettingsResult = false;
+                showStorageError(getString(R.string.storage_settings_unavailable));
+            }
+            return;
+        }
+
+        StoragePermissionManager.requestLegacyReadPermission(this);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (!isStorageTab() || requestCode != StoragePermissionManager.REQUEST_CODE_READ_EXTERNAL_STORAGE) {
+            return;
+        }
+        boolean grantedInCallback = false;
+        if (grantResults.length > 0) {
+            for (int r : grantResults) {
+                if (r == PackageManager.PERMISSION_GRANTED) {
+                    grantedInCallback = true;
+                    break;
+                }
+            }
+        }
+        boolean nowGranted = grantedInCallback || StoragePermissionManager.hasPrimaryStoragePermission(getContext());
+        mLastKnownPrimaryPermissionGranted = nowGranted;
+
+        if (nowGranted) {
+            hidePermissionRequired();
+            showStorageError(null);
+            if (mPresenter != null) {
+                mPresenter.reload();
+            }
+        } else {
+            mRuntimePermissionDeniedOnce = true;
+            showPermissionRequired(StoragePermissionManager.getPermissionStatus(getContext()));
+            showStorageError(getString(R.string.permission_storage_denied));
+        }
+    }
+
     private void openFolderPicker() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
@@ -227,6 +386,9 @@ public class ListAppFragment extends VFragment<ListAppContract.ListAppPresenter>
                 String displayName = StorageScanManager.resolveDirectoryDisplayName(getActivity(), treeUri);
                 StorageScanManager.setCustomDirectory(getActivity(), treeUri, displayName);
                 updateSelectedDirectory(displayName);
+                updateUseDefaultVisible(true);
+                hidePermissionRequired();
+                showStorageError(null);
                 if (mPresenter != null) {
                     mPresenter.scanCustomUri(treeUri, displayName);
                 }
@@ -245,6 +407,61 @@ public class ListAppFragment extends VFragment<ListAppContract.ListAppPresenter>
     }
 
     @Override
+    public void updateUseDefaultVisible(boolean visible) {
+        if (mUseDefaultButton != null) {
+            mUseDefaultButton.setVisibility(visible && isStorageTab() ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    @Override
+    public void showPermissionRequired(StoragePermissionManager.PermissionStatus status) {
+        if (!isStorageTab()) {
+            return;
+        }
+        mPermissionRequired = true;
+        if (mProgressBar != null) {
+            mProgressBar.setVisibility(View.GONE);
+        }
+        if (mRecyclerView != null) {
+            mRecyclerView.setVisibility(View.GONE);
+        }
+        if (mEmptyContainer != null) {
+            mEmptyContainer.setVisibility(View.GONE);
+        }
+        if (mPermissionContainer != null) {
+            mPermissionContainer.setVisibility(View.VISIBLE);
+        }
+        if (mPermissionTitleText != null) {
+            mPermissionTitleText.setText(R.string.storage_permission_required_title);
+        }
+        if (mPermissionDescText != null) {
+            if (status == StoragePermissionManager.PermissionStatus.RESTRICTED_SCOPED_ANDROID_10) {
+                mPermissionDescText.setText(R.string.permission_android10_scoped_hint);
+            } else if (status == StoragePermissionManager.PermissionStatus.DENIED_READ_STORAGE) {
+                mPermissionDescText.setText(R.string.storage_permission_legacy_desc);
+            } else {
+                mPermissionDescText.setText(R.string.storage_permission_required_desc);
+            }
+        }
+        if (mGrantPermissionButton != null) {
+            mGrantPermissionButton.setText(R.string.grant_storage_access);
+            mGrantPermissionButton.setVisibility(
+                    status == StoragePermissionManager.PermissionStatus.RESTRICTED_SCOPED_ANDROID_10
+                            ? View.GONE
+                            : View.VISIBLE
+            );
+        }
+    }
+
+    @Override
+    public void hidePermissionRequired() {
+        mPermissionRequired = false;
+        if (mPermissionContainer != null) {
+            mPermissionContainer.setVisibility(View.GONE);
+        }
+    }
+
+    @Override
     public void showStorageError(String message) {
         if (mWarningText != null) {
             if (message != null && !message.trim().isEmpty()) {
@@ -258,11 +475,15 @@ public class ListAppFragment extends VFragment<ListAppContract.ListAppPresenter>
 
     @Override
     public void startLoading() {
+        mPermissionRequired = false;
         if (mProgressBar != null) {
             mProgressBar.setVisibility(View.VISIBLE);
         }
         if (mRecyclerView != null) {
             mRecyclerView.setVisibility(View.GONE);
+        }
+        if (mPermissionContainer != null) {
+            mPermissionContainer.setVisibility(View.GONE);
         }
         if (mEmptyContainer != null) {
             mEmptyContainer.setVisibility(View.GONE);
@@ -277,6 +498,25 @@ public class ListAppFragment extends VFragment<ListAppContract.ListAppPresenter>
             return;
         }
         mProgressBar.setVisibility(View.GONE);
+
+        if (mPermissionRequired) {
+            mRecyclerView.setVisibility(View.GONE);
+            if (mEmptyContainer != null) {
+                mEmptyContainer.setVisibility(View.GONE);
+            }
+            if (mPermissionContainer != null) {
+                mPermissionContainer.setVisibility(View.VISIBLE);
+            }
+            mAdapter.setList(new ArrayList<>());
+            mInstallButton.setEnabled(false);
+            mInstallButton.setText(String.format(Locale.ENGLISH, getResources().getString(R.string.install_d), 0));
+            return;
+        }
+
+        if (mPermissionContainer != null) {
+            mPermissionContainer.setVisibility(View.GONE);
+        }
+
         if (infoList == null || infoList.isEmpty()) {
             mRecyclerView.setVisibility(View.GONE);
             if (mEmptyContainer != null) {

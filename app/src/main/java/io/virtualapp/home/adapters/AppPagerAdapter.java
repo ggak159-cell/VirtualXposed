@@ -20,6 +20,7 @@ import java.util.Set;
 import io.virtualapp.R;
 import io.virtualapp.VApp;
 import io.virtualapp.home.ListAppFragment;
+import io.virtualapp.home.storage.StorageScanManager;
 
 /**
  * @author Lody
@@ -36,7 +37,7 @@ public class AppPagerAdapter extends FragmentPagerAdapter {
         titles.add(cloneApps);
         dirs.add(null);
         titles.add(storage);
-        dirs.add(new File("/storage/emulated/0"));
+        dirs.add(StorageScanManager.getPrimarySharedStorageRoot());
     }
 
     @Override

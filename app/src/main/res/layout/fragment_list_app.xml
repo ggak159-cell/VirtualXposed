@@ -36,12 +36,28 @@
                 android:textSize="13sp" />
 
             <Button
-                android:id="@+id/storage_browse_btn"
+                android:id="@+id/storage_use_default_btn"
                 android:layout_width="wrap_content"
-                android:layout_height="36dp"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
                 android:background="@drawable/sel_clone_app_btn"
-                android:minHeight="36dp"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
+                android:paddingLeft="10dp"
+                android:paddingRight="10dp"
+                android:text="@string/use_default_storage"
+                android:textColor="#ffffff"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/storage_browse_btn"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/sel_clone_app_btn"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
                 android:paddingLeft="12dp"
                 android:paddingRight="12dp"
                 android:text="@string/browse_folder"
@@ -51,10 +67,11 @@
             <Button
                 android:id="@+id/storage_refresh_btn"
                 android:layout_width="wrap_content"
-                android:layout_height="36dp"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
                 android:background="@drawable/sel_clone_app_btn"
-                android:minHeight="36dp"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
                 android:paddingLeft="12dp"
                 android:paddingRight="12dp"
                 android:text="@string/refresh"
@@ -85,6 +102,65 @@
             app:dsrv_autoScrollEnabled="false" />
 
         <LinearLayout
+            android:id="@+id/storage_permission_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="24dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/storage_permission_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="@string/storage_permission_required_title"
+                android:textColor="#FFFFFF"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/storage_permission_desc"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="center"
+                android:text="@string/storage_permission_required_desc"
+                android:textColor="#BBBBBB"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/storage_grant_permission_btn"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:background="@drawable/sel_clone_app_btn"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
+                android:paddingLeft="20dp"
+                android:paddingRight="20dp"
+                android:text="@string/grant_storage_access"
+                android:textColor="#ffffff"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/storage_permission_browse_btn"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/sel_clone_app_btn"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
+                android:paddingLeft="18dp"
+                android:paddingRight="18dp"
+                android:text="@string/browse_folder"
+                android:textColor="#ffffff"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <LinearLayout
             android:id="@+id/select_app_empty_container"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -106,9 +182,11 @@
             <Button
                 android:id="@+id/select_app_empty_browse_btn"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
+                android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:background="@drawable/sel_clone_app_btn"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
                 android:paddingLeft="16dp"
                 android:paddingRight="16dp"
                 android:text="@string/browse_folder"
